@@ -4,15 +4,19 @@
 #     .\scripts\test.ps1 unit       # all unit tests (~20 s)
 #     .\scripts\test.ps1 editor     # all unit tests + the correctness self-tests at the default level (~45 s)
 #     .\scripts\test.ps1 editor -Scenario move,symmetry   # only these self-test scenarios after the unit tests
+#     .\scripts\test.ps1 editor -Visible                  # show the self-test window on screen
 #
-# The self-tests ignore real mouse and keyboard input, so the machine can be
-# used while they run. Captures and reports go to selftest-output\<scenario>.
+# The self-tests run in the background (window just beyond the desktop edge,
+# no focus, no taskbar button) and ignore real mouse and keyboard input, so the
+# machine can be used while they run. Captures and reports go to
+# selftest-output\<scenario>.
 # Performance runs (--selftest-perf, 84M levels, se_bench) stay manual:
 # see docs/Development.md, "Tests".
 param(
     [ValidateSet('quick', 'unit', 'editor')]
     [string]$Tier = 'quick',
-    [string[]]$Scenario = @('standard', 'symmetry', 'smooth', 'move', 'brow', 'clayfeel', 'matcap')
+    [string[]]$Scenario = @('standard', 'symmetry', 'smooth', 'move', 'brow', 'clayfeel', 'matcap'),
+    [switch]$Visible
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +42,7 @@ try {
             $out = Join-Path $root "selftest-output\$name"
             $arguments = @('--selftest', $out)
             if ($name -ne 'standard') { $arguments += @('--selftest-scenario', $name) }
+            if ($Visible) { $arguments += '--selftest-visible' }
             $run = [Diagnostics.Stopwatch]::StartNew()
             $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait -NoNewWindow `
                 -RedirectStandardOutput (Join-Path $env:TEMP "se-selftest-$name.out") `

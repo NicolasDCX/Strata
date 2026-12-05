@@ -313,9 +313,9 @@ double differingFraction(const QImage& a, const QImage& b)
 } // namespace
 
 SelfTest::SelfTest(MainWindow& window, app::AppController& controller, const QString& outputDirectory, Scenario scenario,
-                   const QString& referenceDirectory, bool measurePerformance)
+                   const QString& referenceDirectory, bool measurePerformance, bool background)
     : m_window(window), m_controller(controller), m_outputDirectory(outputDirectory),
-      m_referenceDirectory(referenceDirectory), m_scenario(scenario), m_measurePerformance(measurePerformance)
+      m_referenceDirectory(referenceDirectory), m_scenario(scenario), m_measurePerformance(measurePerformance), m_background(background)
 {
 }
 
@@ -781,7 +781,9 @@ void SelfTest::buildStandardSteps()
         QCoreApplication::processEvents();
         // Grabbed from the desktop rather than from the window: a window grab does
         // not include the content a Vulkan swapchain presents.
-        if (QScreen* screen = m_window.screen()) {
+        if (m_background) {
+            note(QStringLiteral("on-screen presentation not captured: the window is off the desktop (--selftest-visible shows it)"));
+        } else if (QScreen* screen = m_window.screen()) {
             const QRect area = m_window.geometry().translated(-screen->geometry().topLeft());
             const QImage shot = screen->grabWindow(0, area.x(), area.y(), area.width(), area.height()).toImage();
             shot.save(QDir(m_outputDirectory).filePath(QStringLiteral("13_window.png")));

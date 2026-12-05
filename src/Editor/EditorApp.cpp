@@ -16,6 +16,7 @@
 #include <QLoggingCategory>
 #include <QMessageBox>
 #include <QPalette>
+#include <QScreen>
 #include <QStyleFactory>
 #include <QVulkanInstance>
 
@@ -228,6 +229,10 @@ int runEditor(int argc, char** argv)
     parser.addOption(scenarioOption);
     parser.addOption(referenceOption);
     parser.addOption(perfOption);
+    const QCommandLineOption visibleOption(
+        QStringLiteral("selftest-visible"),
+        QStringLiteral("Self-test: show the window on screen. By default a self-test runs in the background: the window is placed beyond the desktop and never takes the focus."));
+    parser.addOption(visibleOption);
     parser.addOption(vertexPageOption);
     parser.addOption(chunkOption);
     parser.addOption(threadsOption);
@@ -552,12 +557,29 @@ int runEditor(int argc, char** argv)
         }
     }
     window.resize(1280, 800);
+    // A self-test renders and captures through Vulkan, so it needs a real
+    // window, but not a visible one: unless --selftest-visible is given, show
+    // it without activating it and without a taskbar button, with its left
+    // edge on the right edge of the virtual desktop, so the user's work stays
+    // in front and keeps the keyboard focus. Windows only reports a window as
+    // exposed (and Qt only renders it) when part of it is on the desktop; here
+    // that part is the window's invisible resize border.
+    const bool selfTestInBackground = parser.isSet(selfTestOption) && !parser.isSet(visibleOption);
+    if (selfTestInBackground) {
+        window.setAttribute(Qt::WA_ShowWithoutActivating);
+        window.setWindowFlag(Qt::Tool);
+        const QRect desktop = QGuiApplication::primaryScreen() != nullptr
+                                  ? QGuiApplication::primaryScreen()->virtualGeometry()
+                                  : QRect(0, 0, 1920, 1080);
+        window.move(desktop.right(), desktop.top());
+    }
     window.show();
 
     std::unique_ptr<SelfTest> selfTest;
     if (parser.isSet(selfTestOption)) {
         selfTest = std::make_unique<SelfTest>(window, controller, parser.value(selfTestOption), scenario,
-                                              parser.value(referenceOption), parser.isSet(perfOption));
+                                              parser.value(referenceOption), parser.isSet(perfOption),
+                                              selfTestInBackground);
         selfTest->start();
     }
 

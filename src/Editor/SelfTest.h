@@ -103,7 +103,7 @@ public:
 
     SelfTest(MainWindow& window, app::AppController& controller, const QString& outputDirectory,
              Scenario scenario = Scenario::Standard, const QString& referenceDirectory = {},
-             bool measurePerformance = false);
+             bool measurePerformance = false, bool background = false);
 
     /// Schedules the script; returns immediately.
     void start();
@@ -205,6 +205,8 @@ private:
     Scenario m_scenario = Scenario::Standard;
     /// --selftest-perf: also run the frame-time batches (about a minute), which only measure.
     bool m_measurePerformance = false;
+    /// The window is off the desktop (no --selftest-visible): skip desktop grabs.
+    bool m_background = false;
     int m_measureIndex = -1;
     u64 m_measureTargetFrame = 0;
     int m_motionStep = 0;
