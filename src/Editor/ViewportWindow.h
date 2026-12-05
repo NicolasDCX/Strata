@@ -28,6 +28,7 @@ namespace se::editor {
 ///   LMB on empty space / RMB / Alt + LMB    orbit
 ///   MMB / Shift + RMB           pan
 ///   Wheel                       zoom
+///   1 / 3 / 7 (row or numpad)   front / right / top view; with Ctrl back / left / bottom
 class ViewportWindow final : public QVulkanWindow {
     Q_OBJECT
 
@@ -43,6 +44,10 @@ public:
 
     /// Fits the camera to the current mesh bounds.
     void frameMesh();
+    /// Looks along a world axis around the current target and distance
+    /// (keys 1 / 3 / 7, Ctrl for the opposite side). Ignored while a stroke or
+    /// a camera drag is in progress.
+    void snapView(render::OrbitCamera::AxisView view);
 
     // Pointer input in window coordinates (device independent pixels).
     void pointerPress(const QPointF& position, Qt::MouseButton button, Qt::KeyboardModifiers modifiers);
@@ -84,6 +89,12 @@ public:
         requestUpdate();
     }
     [[nodiscard]] render::CullMode cullMode() const noexcept { return m_scene.settings.cullMode; }
+    void setShading(render::ShadingMode mode)
+    {
+        m_scene.settings.shading = mode;
+        requestUpdate();
+    }
+    [[nodiscard]] render::ShadingMode shading() const noexcept { return m_scene.settings.shading; }
     [[nodiscard]] const render::RenderSettings& renderSettings() const noexcept { return m_scene.settings; }
 
     /// Starts (clearing earlier samples) or stops per-frame sample recording.

@@ -123,6 +123,11 @@ TEST(CompactAdjacencySculpt, SmoothMatchesWideLayout)
     expectLayoutsAgree(BrushId::Smooth, {.radius = 0.2f, .strength = 0.8f, .invert = false}, false); // Laplacian passes only
 }
 
+TEST(CompactAdjacencySculpt, ClayMatchesWideLayout)
+{
+    expectLayoutsAgree(BrushId::Clay, {.radius = 0.6f, .strength = 0.5f, .invert = false});
+}
+
 TEST(CompactAdjacencySculpt, MoveMatchesWideLayout)
 {
     expectLayoutsAgree(BrushId::Move, {.radius = 0.5f, .strength = 1.0f, .invert = false});

@@ -94,6 +94,10 @@ int runEditor(int argc, char** argv)
     const QCommandLineOption maxUploadOption(
         QStringLiteral("max-upload"),
         QStringLiteral("Most MiB of mesh data uploaded per frame (default 32)."), QStringLiteral("MiB"));
+    const QCommandLineOption shadingOption(
+        QStringLiteral("shading"),
+        QStringLiteral("Viewport shading: clay (MatCap, neutral light-grey clay, default), satin (MatCap, grey satin) or lit (the former terracotta with a world-space key light). Z cycles them."),
+        QStringLiteral("clay|satin|lit"));
     const QCommandLineOption cullOption(
         QStringLiteral("cull"), QStringLiteral("Chunk culling: on (default: view frustum + back-facing chunks), frustum (view frustum only), off, unmerged (on, one draw per chunk)."), QStringLiteral("mode"));
     const QCommandLineOption normalConesOption(
@@ -162,7 +166,7 @@ int runEditor(int argc, char** argv)
         QStringLiteral("recompute|reuse"));
     const QCommandLineOption scenarioOption(
         QStringLiteral("selftest-scenario"),
-        QStringLiteral("Self-test script: standard (default), pressure, history (undo/redo overlapping rendering) move (live Move strokes at 500 inputs per second) smooth (Smooth shading close-ups, data dumps) latency (120 Hz Draw and Smooth strokes traced from input to commit to the frame that took the edit) smoothfeel (Smooth along half of a bumpy Draw ridge, grazing-light close-ups) or startup (launch to ready-to-sculpt timings and the startup mesh hash, then exit)."), QStringLiteral("name"));
+        QStringLiteral("Self-test script: standard (default), pressure, history (undo/redo overlapping rendering) move (live Move strokes at 500 inputs per second) smooth (Smooth shading close-ups, data dumps) latency (120 Hz Draw and Smooth strokes traced from input to commit to the frame that took the edit) smoothfeel (Smooth along half of a bumpy Draw ridge, grazing-light close-ups) or startup (launch to ready-to-sculpt timings and the startup mesh hash, then exit) matcap (one fixed sculpt captured with each shading from three cameras) clayfeel (Clay building a brow in stages, then the same strokes with Draw) brow (Clay brow, Grab pull from the side, Shift-Smooth) or symmetry (X+Y symmetry from the toolbar: cursor preview, one stroke per brush, undo)."), QStringLiteral("name"));
     const QCommandLineOption adjacencyOption(
         QStringLiteral("adjacency"),
         QStringLiteral("Storage of the mesh adjacency (neighbours, incident triangles): compact (16-bit offsets, about 58% of the wide size, default) or wide (u32 ids)."),
@@ -177,6 +181,7 @@ int runEditor(int argc, char** argv)
     parser.addOption(gpuBudgetFractionOption);
     parser.addOption(maxUploadOption);
     parser.addOption(cullOption);
+    parser.addOption(shadingOption);
     parser.addOption(normalConesOption);
     parser.addOption(gatherOption);
     parser.addOption(markingOption);
@@ -217,8 +222,12 @@ int runEditor(int argc, char** argv)
     const QCommandLineOption referenceOption(
         QStringLiteral("selftest-reference"),
         QStringLiteral("Self-test: compare deterministic captures with those of an earlier run in <dir>."), QStringLiteral("dir"));
+    const QCommandLineOption perfOption(
+        QStringLiteral("selftest-perf"),
+        QStringLiteral("Self-test: also run the frame-time measurement batches (about a minute longer; they only measure)."));
     parser.addOption(scenarioOption);
     parser.addOption(referenceOption);
+    parser.addOption(perfOption);
     parser.addOption(vertexPageOption);
     parser.addOption(chunkOption);
     parser.addOption(threadsOption);
@@ -442,6 +451,18 @@ int runEditor(int argc, char** argv)
             renderSettings.maxUploadBytesPerFrame = static_cast<u64>(mib * 1024.0 * 1024.0);
         }
     }
+    if (parser.isSet(shadingOption)) {
+        const QString value = parser.value(shadingOption).toLower();
+        if (value == QStringLiteral("clay")) {
+            renderSettings.shading = render::ShadingMode::MatCapClay;
+        } else if (value == QStringLiteral("satin")) {
+            renderSettings.shading = render::ShadingMode::MatCapSatin;
+        } else if (value == QStringLiteral("lit")) {
+            renderSettings.shading = render::ShadingMode::Lit;
+        } else {
+            core::logWarning("Ignoring invalid --shading value");
+        }
+    }
     renderSettings.coarseFallback = parser.isSet(lodOption);
     renderSettings.coarseAlways = parser.isSet(lodAlwaysOption);
     if (parser.isSet(lodGroupOption)) {
@@ -491,6 +512,14 @@ int runEditor(int argc, char** argv)
         scenario = SelfTest::Scenario::SmoothFeel;
     } else if (parser.value(scenarioOption).toLower() == QStringLiteral("startup")) {
         scenario = SelfTest::Scenario::Startup;
+    } else if (parser.value(scenarioOption).toLower() == QStringLiteral("matcap")) {
+        scenario = SelfTest::Scenario::MatCap;
+    } else if (parser.value(scenarioOption).toLower() == QStringLiteral("clayfeel")) {
+        scenario = SelfTest::Scenario::ClayFeel;
+    } else if (parser.value(scenarioOption).toLower() == QStringLiteral("brow")) {
+        scenario = SelfTest::Scenario::Brow;
+    } else if (parser.value(scenarioOption).toLower() == QStringLiteral("symmetry")) {
+        scenario = SelfTest::Scenario::Symmetry;
     }
 
     QVulkanInstance vulkanInstance;
@@ -528,7 +557,7 @@ int runEditor(int argc, char** argv)
     std::unique_ptr<SelfTest> selfTest;
     if (parser.isSet(selfTestOption)) {
         selfTest = std::make_unique<SelfTest>(window, controller, parser.value(selfTestOption), scenario,
-                                              parser.value(referenceOption));
+                                              parser.value(referenceOption), parser.isSet(perfOption));
         selfTest->start();
     }
 

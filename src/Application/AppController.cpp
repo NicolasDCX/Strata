@@ -60,6 +60,9 @@ AppController::AppController(const AppConfig& config)
       m_dirty(m_mesh.makeDirtySet())
 {
     m_startup.readyProcessMs = core::processUptimeMs();
+    // The symmetry planes go through the centre of the model as loaded, and
+    // stay there: an asymmetric edit must not move them.
+    m_symmetry.center = m_bvh.bounds().center();
     m_stroke.setJobSystem(m_jobs.get());
     m_stroke.setParallelGather(config.parallelGather);
     m_stroke.setParallelMarking(config.parallelMarking);
@@ -193,6 +196,22 @@ void AppController::setInvert(bool invert)
     m_brushes.settings(m_activeBrush).invert = invert;
 }
 
+void AppController::setSymmetryAxes(u32 axes)
+{
+    // Takes effect with the next stroke: a stroke keeps the symmetry it began with.
+    m_symmetry.axes = axes & sculpt::Symmetry::kAll;
+}
+
+std::size_t AppController::symmetricCenters(const glm::vec3& point, std::array<glm::vec3, 8>& out) const
+{
+    std::array<u32, 8> masks{};
+    const std::size_t count = m_symmetry.combinations(masks);
+    for (std::size_t i = 0; i < count; ++i) {
+        out[i] = m_symmetry.mirrorPoint(point, masks[i]);
+    }
+    return count;
+}
+
 // --- Client side of strokes and history -----------------------------------------
 
 bool AppController::beginStroke(const geo::Ray& ray, StrokeModifiers modifiers)
@@ -218,6 +237,7 @@ bool AppController::beginStroke(const geo::Ray& ray, StrokeModifiers modifiers)
         command.settings.strength = m_brushes.settings(sculpt::BrushId::Smooth).strength;
     }
     command.settings.invert = command.settings.invert != modifiers.invert;
+    command.symmetry = m_symmetry;
 
     m_strokeOpen = true;
     m_strokeRadius = command.settings.radius;
@@ -508,7 +528,7 @@ void AppController::execute(const Command& command)
     switch (command.type) {
     case Command::Type::BeginStroke:
         if (!m_stroke.active()) {
-            m_stroke.begin(m_brushes.brush(command.brush), command.settings, command.ray);
+            m_stroke.begin(m_brushes.brush(command.brush), command.settings, command.ray, command.symmetry);
         }
         break;
     case Command::Type::UpdateStroke:

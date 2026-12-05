@@ -1,6 +1,10 @@
 {
     "version": 6,
-    "cmakeMinimumRequired": { "major": 3, "minor": 28, "patch": 0 },
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 28,
+        "patch": 0
+    },
     "configurePresets": [
         {
             "name": "base",
@@ -12,36 +16,123 @@
             "name": "release",
             "displayName": "Release",
             "inherits": "base",
-            "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release"
+            }
         },
         {
             "name": "relwithdebinfo",
             "displayName": "RelWithDebInfo",
             "inherits": "base",
-            "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+            }
         },
         {
             "name": "debug",
             "displayName": "Debug",
             "inherits": "base",
-            "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
         },
         {
             "name": "headless",
             "displayName": "Headless (tests + bench only, no Qt/Vulkan)",
             "inherits": "base",
-            "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "SE_BUILD_APP": "OFF" }
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "SE_BUILD_APP": "OFF"
+            }
         }
     ],
     "buildPresets": [
-        { "name": "release", "configurePreset": "release" },
-        { "name": "relwithdebinfo", "configurePreset": "relwithdebinfo" },
-        { "name": "debug", "configurePreset": "debug" },
-        { "name": "headless", "configurePreset": "headless" }
+        {
+            "name": "release",
+            "configurePreset": "release"
+        },
+        {
+            "name": "relwithdebinfo",
+            "configurePreset": "relwithdebinfo"
+        },
+        {
+            "name": "debug",
+            "configurePreset": "debug"
+        },
+        {
+            "name": "headless",
+            "configurePreset": "headless"
+        }
     ],
     "testPresets": [
-        { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
-        { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } },
-        { "name": "headless", "configurePreset": "headless", "output": { "outputOnFailure": true } }
+        {
+            "name": "test-base",
+            "hidden": true,
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "jobs": 16
+            }
+        },
+        {
+            "name": "release",
+            "inherits": "test-base",
+            "configurePreset": "release"
+        },
+        {
+            "name": "debug",
+            "inherits": "test-base",
+            "configurePreset": "debug"
+        },
+        {
+            "name": "headless",
+            "inherits": "test-base",
+            "configurePreset": "headless"
+        },
+        {
+            "name": "release-quick",
+            "displayName": "Quick tier (skips serial/parallel equivalence sweeps)",
+            "inherits": "test-base",
+            "configurePreset": "release",
+            "filter": {
+                "exclude": {
+                    "name": "MoveCoalescing|SymmetryParallel|IncrementalCones|ParallelMarking|ParallelRegion|ParallelGather|SmoothBinning|HistoryStaging|OverlappedPrepare|DerivedNeighborsSculpt|DenseRefit|CompactAdjacencySculpt|ParallelReference|ChunkLodTest|NormalCone\\.ReusedFace|Bvh\\.NodeCountFor"
+                }
+            }
+        },
+        {
+            "name": "release-slow",
+            "displayName": "Slow tier (serial/parallel equivalence sweeps only)",
+            "inherits": "test-base",
+            "configurePreset": "release",
+            "filter": {
+                "include": {
+                    "name": "MoveCoalescing|SymmetryParallel|IncrementalCones|ParallelMarking|ParallelRegion|ParallelGather|SmoothBinning|HistoryStaging|OverlappedPrepare|DerivedNeighborsSculpt|DenseRefit|CompactAdjacencySculpt|ParallelReference|ChunkLodTest|NormalCone\\.ReusedFace|Bvh\\.NodeCountFor"
+                }
+            }
+        },
+        {
+            "name": "headless-quick",
+            "displayName": "Quick tier (skips serial/parallel equivalence sweeps)",
+            "inherits": "test-base",
+            "configurePreset": "headless",
+            "filter": {
+                "exclude": {
+                    "name": "MoveCoalescing|SymmetryParallel|IncrementalCones|ParallelMarking|ParallelRegion|ParallelGather|SmoothBinning|HistoryStaging|OverlappedPrepare|DerivedNeighborsSculpt|DenseRefit|CompactAdjacencySculpt|ParallelReference|ChunkLodTest|NormalCone\\.ReusedFace|Bvh\\.NodeCountFor"
+                }
+            }
+        },
+        {
+            "name": "headless-slow",
+            "displayName": "Slow tier (serial/parallel equivalence sweeps only)",
+            "inherits": "test-base",
+            "configurePreset": "headless",
+            "filter": {
+                "include": {
+                    "name": "MoveCoalescing|SymmetryParallel|IncrementalCones|ParallelMarking|ParallelRegion|ParallelGather|SmoothBinning|HistoryStaging|OverlappedPrepare|DerivedNeighborsSculpt|DenseRefit|CompactAdjacencySculpt|ParallelReference|ChunkLodTest|NormalCone\\.ReusedFace|Bvh\\.NodeCountFor"
+                }
+            }
+        }
     ]
 }

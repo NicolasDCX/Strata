@@ -61,7 +61,7 @@ TEST(AppController, StartsWithConfiguredSphere)
     EXPECT_EQ(controller.mesh().triangleCount(), geo::icosphereTriangleCount(3));
     EXPECT_NEAR(controller.bounds().max.y, 2.0f, 0.1f);
     EXPECT_FALSE(controller.canUndo());
-    EXPECT_EQ(controller.activeBrush(), BrushId::Draw);
+    EXPECT_EQ(controller.activeBrush(), BrushId::Clay) << "Clay is the startup brush";
 
     const auto hit = controller.pick(rayAt(0.0f, 0.0f));
     ASSERT_TRUE(hit.has_value());
@@ -72,6 +72,7 @@ TEST(AppController, StartsWithConfiguredSphere)
 TEST(AppController, BrushesRememberTheirOwnSettings)
 {
     app::AppController controller({.sphereSubdivisions = 2});
+    controller.setActiveBrush(BrushId::Draw);
     controller.setRadius(0.7f);
     controller.setStrength(0.9f);
     controller.setActiveBrush(BrushId::Smooth);
@@ -94,6 +95,7 @@ TEST(AppController, FullSculptUndoRedoCycle)
     EXPECT_FALSE(controller.hasDirtyVertices());
 
     // Draw
+    controller.setActiveBrush(BrushId::Draw);
     ASSERT_TRUE(controller.beginStroke(rayAt(-0.2f, 0.0f)));
     EXPECT_TRUE(controller.strokeActive());
     EXPECT_FALSE(controller.canUndo()) << "no undo while a stroke is in progress";
@@ -167,6 +169,7 @@ TEST(AppController, FullSculptUndoRedoCycle)
 TEST(AppController, ModifiersInvertAndSmooth)
 {
     app::AppController controller({.sphereSubdivisions = 5});
+    controller.setActiveBrush(BrushId::Draw);
     // A small, sharp dent: a few edges wide, which is what edge-based smoothing removes quickly.
     controller.setRadius(0.1f);
     controller.setStrength(1.0f);
@@ -242,7 +245,7 @@ TEST(AppController, InputSamplesAccountForEveryInputAndDab)
     // One sample per stroke input (begin + updates), in order, with consistent
     // timestamps; their dabs add up to the stroke's dab count. Move applies once
     // per update and none at begin.
-    for (const BrushId brush : {BrushId::Draw, BrushId::Smooth, BrushId::Move}) {
+    for (const BrushId brush : {BrushId::Draw, BrushId::Smooth, BrushId::Move, BrushId::Clay}) {
         SCOPED_TRACE(static_cast<int>(brush));
         // Every Move update applied (latest-wins coalescing has its own tests).
         app::AppConfig config{.sphereSubdivisions = 6, .sphereRadius = 1.0f, .jobThreads = 3};

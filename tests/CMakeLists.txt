@@ -15,7 +15,7 @@ endif()
 
 include(GoogleTest)
 
-function(se_add_test name)
+function(se_add_test name label)
     add_executable(${name} ${ARGN})
     target_link_libraries(${name} PRIVATE GTest::gtest GTest::gtest_main se_warnings)
     target_include_directories(${name} PRIVATE "${CMAKE_SOURCE_DIR}/tests")
@@ -23,7 +23,7 @@ function(se_add_test name)
         # Self-contained test binaries: no MinGW runtime DLLs needed on PATH.
         target_link_options(${name} PRIVATE -static)
     endif()
-    gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60)
+    gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60 PROPERTIES LABELS ${label})
 endfunction()
 
 add_subdirectory(GeometryTests)

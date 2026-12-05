@@ -2,6 +2,7 @@
 
 #include "Application/AppController.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QPointF>
 #include <QString>
@@ -78,10 +79,31 @@ public:
         /// first frame submitted; the sphere cache's stages and the startup
         /// mesh hash. Then exits.
         Startup,
+        /// Shading comparison: one fixed sculpt (a ridge with small bumps, half
+        /// of it smoothed, and a carved dent), captured from the same cameras
+        /// with the lit shading and each MatCap.
+        MatCap,
+        /// Clay building a brow: three passes, an overlapping stroke blended
+        /// into it and a Ctrl-carved area, captured after each stage; then the
+        /// same strokes with Draw for comparison. The strokes match the Blender
+        /// reference runs described in the README.
+        ClayFeel,
+        /// Acceptance: build a brow with Clay, pull its profile forward with
+        /// Grab from the side, then soften it with Shift (Smooth) while Grab
+        /// is selected; captures and crest profiles after each step.
+        Brow,
+        /// Sculpting symmetry through the toolbar (MainWindow::setSymmetryAxes,
+        /// X+Y): the cursor preview shows the mirrored rings; one pointer
+        /// stroke per brush on the front of the model is one undo step, edits
+        /// all four quadrants and (Clay, Draw, Move) leaves the mesh
+        /// mirror-symmetric; a stroke on the X plane applies once; undo all
+        /// restores the sphere exactly. Captures sym_*.png.
+        Symmetry,
     };
 
     SelfTest(MainWindow& window, app::AppController& controller, const QString& outputDirectory,
-             Scenario scenario = Scenario::Standard, const QString& referenceDirectory = {});
+             Scenario scenario = Scenario::Standard, const QString& referenceDirectory = {},
+             bool measurePerformance = false);
 
     /// Schedules the script; returns immediately.
     void start();
@@ -116,6 +138,10 @@ private:
     void buildSmoothSteps();
     void buildSmoothFeelSteps();
     void buildStartupSteps();
+    void buildMatCapSteps();
+    void buildClayFeelSteps();
+    void buildBrowSteps();
+    void buildSymmetrySteps();
     void buildLatencySteps();
     /// One traced stroke of the Latency scenario; undone afterwards.
     void runLatencyTrace(sculpt::BrushId brush, const QString& name);
@@ -177,9 +203,17 @@ private:
     bool m_holding = false;
     int m_liveSample = 0;
     Scenario m_scenario = Scenario::Standard;
+    /// --selftest-perf: also run the frame-time batches (about a minute), which only measure.
+    bool m_measurePerformance = false;
     int m_measureIndex = -1;
     u64 m_measureTargetFrame = 0;
     int m_motionStep = 0;
+    /// Wall time of the whole run and of each step (a held step counts until the next one starts).
+    QElapsedTimer m_runClock;
+    /// Keeps real mouse / keyboard input away from the scripted run (see start()).
+    QObject* m_realInputBlocker = nullptr;
+    qint64 m_stepStartMs = 0;
+    std::vector<std::pair<std::size_t, qint64>> m_stepTimesMs;
 };
 
 } // namespace se::editor

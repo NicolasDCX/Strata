@@ -46,10 +46,12 @@
 #include "Geometry/IcosphereCache.h"
 #include "Core/ProcessClock.h"
 #include "Sculpt/BrushLibrary.h"
+#include "Sculpt/Brushes/ClayBrush.h"
 #include "Sculpt/Brushes/SmoothBrush.h"
 #include "Sculpt/StrokeProcessor.h"
 
 #include <glm/geometric.hpp>
+#include <glm/vec2.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -113,6 +115,7 @@ bool g_onlyMove = false;
 /// "only=draw" / "only=smooth" (rates): that brush only.
 bool g_onlyDraw = false;
 bool g_onlySmooth = false;
+bool g_onlyClay = false;
 /// "hz=R" / "rad=R" (rates): one input rate / one radius instead of all three.
 double g_rateHz = 0.0;
 float g_rateRadius = 0.0f;
@@ -1028,6 +1031,144 @@ void runRateStroke(app::AppController& controller, sculpt::BrushId brush, float 
 /// in the format of the self-test's smooth scenario (s_*.bin) plus every dab's
 /// centre (s_dab_centers.bin), for scripts/smooth analysis. `dabs` 1 = one dab
 /// at the start point; otherwise a straight stroke along +x on the view plane.
+/// claydump: replays the stroke sequences used for the Blender brush reference
+/// (tools/ClayReference) and writes every vertex position (float32 xyz,
+/// vertex order) to <dir>/<stroke>.bin after each stroke, plus start.bin and
+/// triangles.bin. Coordinates: the sphere's front at +z, rays along -z.
+/// Sequences: brow, bump, carve (Clay or Draw), grab (Move), smooth (Smooth,
+/// on a bumpy ridge).
+int runClayDump(int level, const char* outDir, const char* sequence, float radius, float strength, sculpt::BrushId brushId)
+{
+    geo::Mesh mesh = geo::makeIcosphereCached(g_sphereCache, level, 1.0f, geo::VertexOrder::Spatial);
+    if (std::strcmp(sequence, "smooth") == 0) {
+        // A ridge along x (height 0.06, sigma 0.07 across, fading out past
+        // |x| 0.6) with small bumps on its crest (height 0.015, sigma 0.02)
+        // every 0.15 in x.
+        auto positions = mesh.mutablePositions();
+        for (u32 v = 0; v < mesh.vertexCount(); ++v) {
+            const glm::vec3 c = positions[v];
+            if (c.z <= 0.0f) {
+                continue;
+            }
+            const float over = std::max(0.0f, std::abs(c.x) - 0.6f);
+            float h = 0.06f * std::exp(-c.y * c.y / (2.0f * 0.07f * 0.07f)) * std::exp(-over * over / (2.0f * 0.08f * 0.08f));
+            for (const float bx : {-0.45f, -0.3f, -0.15f, 0.0f, 0.15f, 0.3f, 0.45f}) {
+                h += 0.015f * std::exp(-((c.x - bx) * (c.x - bx) + c.y * c.y) / (2.0f * 0.02f * 0.02f));
+            }
+            positions[v] = c * (1.0f + h);
+        }
+        mesh.recomputeNormals();
+        mesh.recomputeBounds();
+    }
+    if (std::strcmp(sequence, "bump") == 0) {
+        // A narrow bump (Gaussian, height 0.08, sigma 0.04) at (0, 0, 1).
+        auto positions = mesh.mutablePositions();
+        for (u32 v = 0; v < mesh.vertexCount(); ++v) {
+            const glm::vec3 c = positions[v];
+            const float d2 = c.x * c.x + c.y * c.y;
+            if (c.z > 0.0f && d2 < 0.04f) {
+                positions[v] = c * (1.0f + 0.08f * std::exp(-d2 / (2.0f * 0.04f * 0.04f)));
+            }
+        }
+        mesh.recomputeNormals();
+        mesh.recomputeBounds();
+    }
+    geo::ChunkedBvh bvh;
+    auto jobs = std::make_unique<core::JobSystem>(11u);
+    bvh.build(mesh, geo::ChunkedBvh::kDefaultChunkTriangleShift, jobs.get(), true);
+    sculpt::StrokeProcessor stroke(mesh, bvh);
+    stroke.setJobSystem(jobs.get());
+    stroke.setParallelGather(true);
+    stroke.setParallelMarking(true);
+    stroke.setParallelRegion(true);
+    stroke.setOverlapPrepare(true);
+    const sculpt::BrushLibrary brushes;
+    sculpt::BrushSettings settings = brushes.settings(brushId);
+    settings.radius = radius;
+    settings.strength = strength;
+
+    const auto write = [&mesh, outDir](const std::string& name) {
+        const auto positions = mesh.positions();
+        std::vector<glm::vec3> values(positions.begin(), positions.end());
+        const std::string path = std::string(outDir) + "/" + name + ".bin";
+        if (FILE* f = std::fopen(path.c_str(), "wb")) {
+            std::fwrite(values.data(), sizeof(glm::vec3), values.size(), f);
+            std::fclose(f);
+        }
+    };
+    struct Stroke {
+        std::string name;
+        bool invert;
+        std::vector<glm::vec2> path; // pointer positions (x, y), joined by straight segments
+    };
+    std::vector<Stroke> strokes;
+    const auto alternate = [&strokes](const char* prefix, int count, bool invert, float y, float half) {
+        for (int i = 0; i < count; ++i) {
+            const float s = i % 2 == 0 ? -half : half;
+            strokes.push_back({std::string(prefix) + std::to_string(i + 1), invert, {{s, y}, {-s, y}}});
+        }
+    };
+    if (std::strcmp(sequence, "grab") == 0) {
+        // Pull the right silhouette out; pull the left one out and reverse
+        // past the start; lift the top.
+        strokes.push_back({"pull", false, {{0.85f, 0.0f}, {1.05f, 0.0f}}});
+        strokes.push_back({"reverse", false, {{-0.85f, 0.0f}, {-1.05f, 0.0f}, {-0.75f, 0.0f}}});
+        strokes.push_back({"lift", false, {{0.0f, 0.85f}, {0.0f, 0.92f}, {0.0f, 1.05f}}});
+    } else if (std::strcmp(sequence, "smooth") == 0) {
+        strokes.push_back({"smooth1", false, {{0.1f, 0.0f}, {0.6f, 0.0f}}});
+        strokes.push_back({"smooth2", false, {{0.6f, 0.0f}, {0.1f, 0.0f}}});
+        strokes.push_back({"smooth3", false, {{0.1f, 0.0f}, {0.6f, 0.0f}}});
+    } else if (std::strcmp(sequence, "bump") == 0) {
+        alternate("bump", 3, false, 0.0f, 0.45f);
+    } else if (std::strcmp(sequence, "carve") == 0) {
+        alternate("carve", 3, true, 0.0f, 0.4f);
+        alternate("build", 2, false, 0.0f, 0.4f);
+    } else {
+        alternate("brow", 3, false, 0.3f, 0.4f);
+        strokes.push_back({"blend", false, {{-0.1f, 0.15f}, {0.6f, 0.15f}}});
+        strokes.push_back({"carve", true, {{-0.3f, 0.3f}, {0.1f, 0.3f}}});
+        alternate("spot", 6, false, -0.45f, 0.05f);
+    }
+    write("start");
+    {
+        std::vector<u32> indices;
+        indices.reserve(static_cast<std::size_t>(mesh.triangleCount()) * 3);
+        for (u32 t = 0; t < mesh.triangleCount(); ++t) {
+            const auto& c = mesh.triangle(t);
+            indices.insert(indices.end(), {c[0], c[1], c[2]});
+        }
+        const std::string path = std::string(outDir) + "/triangles.bin";
+        if (FILE* f = std::fopen(path.c_str(), "wb")) {
+            std::fwrite(indices.data(), sizeof(u32), indices.size(), f);
+            std::fclose(f);
+        }
+    }
+    const auto rayAt = [](float x, float y) { return geo::Ray{{x, y, 5.0f}, {0.0f, 0.0f, -1.0f}}; };
+    for (const Stroke& s : strokes) {
+        settings.invert = s.invert;
+        if (!stroke.begin(brushes.brush(brushId), settings, rayAt(s.path[0].x, s.path[0].y))) {
+            std::printf("%s: stroke missed the mesh\n", s.name.c_str());
+            return 1;
+        }
+        for (std::size_t k = 1; k < s.path.size(); ++k) {
+            const glm::vec2 a = s.path[k - 1];
+            const glm::vec2 b = s.path[k];
+            const int updates = std::max(1, static_cast<int>(glm::length(b - a) / 0.005f));
+            for (int i = 1; i <= updates; ++i) {
+                const glm::vec2 p = a + (b - a) * (static_cast<float>(i) / static_cast<float>(updates));
+                stroke.update(rayAt(p.x, p.y));
+            }
+        }
+        const u32 dabs = stroke.stats().dabCount;
+        (void)stroke.end();
+        write(s.name);
+        std::printf("%s: %u dabs\n", s.name.c_str(), dabs);
+    }
+    std::printf("clay dump: level %d, %u vertices, brush %s, radius %.3f, strength %.2f\n", level, mesh.vertexCount(),
+                std::string(brushes.brush(brushId).name()).c_str(), static_cast<double>(radius), static_cast<double>(strength));
+    return 0;
+}
+
 int runSmoothDump(int level, const char* outDir, int updates, float radius, float strength, int passes)
 {
     geo::Mesh mesh = geo::makeIcosphereCached(g_sphereCache, level, 1.0f, geo::VertexOrder::Spatial);
@@ -1297,9 +1438,9 @@ int runRatesBench(int level, int helperThreads, float surfaceSpeed, double frame
                 "Move updates %s, startup %.0f ms\n",
                 level, controller.mesh().triangleCount(), controller.jobThreadCount(), static_cast<double>(surfaceSpeed),
                 frameIntervalMs, controller.coalesceMoveUpdates() ? "latest" : "all", startup.elapsedMs());
-    for (const sculpt::BrushId brush : {sculpt::BrushId::Draw, sculpt::BrushId::Smooth, sculpt::BrushId::Move}) {
+    for (const sculpt::BrushId brush : {sculpt::BrushId::Clay, sculpt::BrushId::Draw, sculpt::BrushId::Smooth, sculpt::BrushId::Move}) {
         if ((g_onlyMove && brush != sculpt::BrushId::Move) || (g_onlyDraw && brush != sculpt::BrushId::Draw) ||
-            (g_onlySmooth && brush != sculpt::BrushId::Smooth)) {
+            (g_onlySmooth && brush != sculpt::BrushId::Smooth) || (g_onlyClay && brush != sculpt::BrushId::Clay)) {
             continue;
         }
         for (const float radius : {0.0625f, 0.125f, 0.25f}) {
@@ -1620,6 +1761,7 @@ int runAdjacencyBench(int level, unsigned threads, const geo::MeshLayout& layout
             }
         }
     };
+    one("Clay", sculpt::BrushId::Clay);
     one("Draw", sculpt::BrushId::Draw);
     one("Smooth", sculpt::BrushId::Smooth);
     one("Move", sculpt::BrushId::Move);
@@ -1637,6 +1779,16 @@ int runAdjacencyBench(int level, unsigned threads, const geo::MeshLayout& layout
 
 int main(int argc, char** argv)
 {
+    // Calibration and A/B runs, every mode: SE_SMOOTH_TUNING="kernelFraction,amountPerStrength,sparsePassesPerCellVertex"
+    // (the former Smooth in dense regions: "0.3,2,0.55").
+    if (const char* tuning = std::getenv("SE_SMOOTH_TUNING")) {
+        float f = 0.0f, a = 0.0f, p = 0.0f;
+        if (std::sscanf(tuning, "%f,%f,%f", &f, &a, &p) == 3) {
+            sculpt::SmoothBrush::setTuning(f, a, p);
+            std::printf("smooth tuning: kernel fraction %.3f, amount per strength %.3f, sparse passes per cell vertex %.2f\n",
+                        static_cast<double>(f), static_cast<double>(a), static_cast<double>(p));
+        }
+    }
     for (int i = 1; i < argc; ++i) {
         g_denseRefit = g_denseRefit || std::strcmp(argv[i], "dense") == 0;
         g_incrementalCones = g_incrementalCones || std::strcmp(argv[i], "icones") == 0;
@@ -1654,6 +1806,7 @@ int main(int argc, char** argv)
         g_onlyMove = g_onlyMove || std::strcmp(argv[i], "only=move") == 0;
         g_onlyDraw = g_onlyDraw || std::strcmp(argv[i], "only=draw") == 0;
         g_onlySmooth = g_onlySmooth || std::strcmp(argv[i], "only=smooth") == 0;
+        g_onlyClay = g_onlyClay || std::strcmp(argv[i], "only=clay") == 0;
         if (std::strncmp(argv[i], "hz=", 3) == 0) {
             g_rateHz = std::atof(argv[i] + 3);
         }
@@ -1746,6 +1899,22 @@ int main(int argc, char** argv)
             sculpt::SmoothBrush::setQuadraticKernel(false);
         }
         return runSmoothDump(level, dir, updates, radius, strength, passes);
+    }
+    if (argc > 1 && std::strcmp(argv[1], "claydump") == 0) {
+        // claydump <level> <dir> [brow|bump|carve|grab|smooth] [radius] [strength] [clay|draw|move|smooth]
+        const int level = argc > 2 ? std::atoi(argv[2]) : 7;
+        const char* dir = argc > 3 ? argv[3] : ".";
+        const char* sequence = argc > 4 ? argv[4] : "brow";
+        const float radius = argc > 5 ? static_cast<float>(std::atof(argv[5])) : 0.3f;
+        const float strength = argc > 6 ? static_cast<float>(std::atof(argv[6])) : 0.3f;
+        sculpt::BrushId brush = sculpt::BrushId::Clay;
+        if (argc > 7) {
+            brush = std::strcmp(argv[7], "draw") == 0     ? sculpt::BrushId::Draw
+                    : std::strcmp(argv[7], "move") == 0   ? sculpt::BrushId::Move
+                    : std::strcmp(argv[7], "smooth") == 0 ? sculpt::BrushId::Smooth
+                                                          : sculpt::BrushId::Clay;
+        }
+        return runClayDump(level, dir, sequence, radius, strength, brush);
     }
     if (argc > 1 && std::strcmp(argv[1], "rates") == 0) {
         const int level = argc > 2 ? std::atoi(argv[2]) : 10;

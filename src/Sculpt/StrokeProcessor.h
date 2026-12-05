@@ -10,6 +10,7 @@
 #include "Geometry/EditRegion.h"
 #include "Sculpt/Brush.h"
 #include "Sculpt/PositionStaging.h"
+#include "Sculpt/Symmetry.h"
 #include "Sculpt/UndoStack.h"
 
 #include <glm/vec3.hpp>
@@ -100,8 +101,9 @@ struct StrokeStats {
 /// reused, so dabs do not allocate once the buffers have grown to working size.
 class StrokeProcessor {
 public:
-    /// Distance between two dabs as a fraction of the brush radius.
-    static constexpr float kDabSpacing = 0.25f;
+    /// Distance between two dabs as a fraction of the brush radius, unless
+    /// the brush asks for another (Brush::dabSpacing()).
+    static constexpr float kDabSpacing = kDefaultDabSpacing;
     /// Upper bound on dabs emitted by a single update() call (guards against
     /// a huge pointer jump with a tiny brush stalling the UI).
     static constexpr u32 kMaxDabsPerUpdate = 256;
@@ -170,7 +172,26 @@ public:
 
     /// Starts a stroke. Returns false (and stays inactive) when the ray misses the mesh.
     /// `brush` must outlive the stroke.
-    bool begin(const Brush& brush, const BrushSettings& settings, const geo::Ray& ray);
+    ///
+    /// With `symmetry` enabled, every edit is mirrored across its planes (all
+    /// combinations of the chosen axes), within the same stroke and so the
+    /// same undo record:
+    /// - Dabs brushes: each dab is followed by its mirrored dabs, centred on
+    ///   the mirrored brush centre (fallback normal mirrored too), each one
+    ///   gathered, applied and committed in turn, in Symmetry::combinations()
+    ///   order. Centres closer than kSymmetryMergeFraction radii to an earlier
+    ///   one of the same set are skipped, so a stroke along a plane applies
+    ///   once. Mirrored dabs whose spheres only overlap partly both apply to
+    ///   the shared vertices, one after the other, as in other sculpting tools.
+    /// - Grab: every mirrored grab point captures its own vertices at begin();
+    ///   each update moves vertex v to its original position plus the sum, over
+    ///   the grabs holding v, of that grab's falloff times its mirrored drag
+    ///   delta. Grabs whose points merge (as above) count once; a vertex held
+    ///   by two grabs mirrored across a plane through it keeps its coordinate
+    ///   along that axis.
+    /// Mirrored edits run one at a time on this thread (each with the usual
+    /// per-dab parallelism), so results do not depend on the job system.
+    bool begin(const Brush& brush, const BrushSettings& settings, const geo::Ray& ray, const Symmetry& symmetry = {});
 
     /// Feeds the next pointer position. No-op when no stroke is active.
     void update(const geo::Ray& ray);
@@ -216,7 +237,13 @@ private:
     void recordForUndo();
     void selectFirstCornersSerial(const glm::vec3& center, float radius);
     [[nodiscard]] glm::vec3 averageNormal(const glm::vec3& fallback) const noexcept;
-    void applyDab(const geo::RayHit& hit);
+    /// The dab at `hit` and its mirrored dabs (one dab without symmetry).
+    void applySymmetricDabs(const geo::RayHit& hit);
+    /// One dab centred on `center`; `fallbackNormal` orients it when the
+    /// gathered vertices have no usable average normal.
+    void applyDab(const glm::vec3& center, const glm::vec3& fallbackNormal);
+    /// Grab begin() with symmetry: captures every mirrored grab.
+    void beginSymmetricGrab(const geo::RayHit& hit);
     void applyGrab(const geo::Ray& ray);
     /// Distance along `ray` to the drag plane, or nullopt when applyGrab()
     /// does nothing for it. Shared by applyGrab() and grabUpdateApplies().
@@ -242,6 +269,7 @@ private:
     StrokeStats m_stats;
     geo::DirtyVertexSet m_dirty;
     glm::vec3 m_lastCenter{0.0f};
+    Symmetry m_symmetry;
 
     // Dab spacing state
     geo::Ray m_lastRay;
@@ -254,6 +282,16 @@ private:
     glm::vec3 m_grabOrigin{0.0f};
     glm::vec3 m_grabPlaneNormal{0.0f, 0.0f, 1.0f};
     glm::vec3 m_grabSurfaceNormal{0.0f, 1.0f, 0.0f};
+    // Grab with symmetry (more than one grab point): m_vertices and
+    // m_grabOriginals hold the union of the grabs' vertices, each once;
+    // every grab keeps its own vertices and falloff.
+    struct MirroredGrab {
+        u32 mask = 0;               // Symmetry mirror combination
+        std::vector<u32> vertices;  // as gathered at its grab point
+        std::vector<float> weights;
+    };
+    std::vector<MirroredGrab> m_mirroredGrabs; // empty: plain grab
+    std::vector<glm::vec3> m_grabBase;         // per update: a grab's vertices' staged positions
 
     // Reused scratch storage
     std::vector<u32> m_triangles;      // BVH query result

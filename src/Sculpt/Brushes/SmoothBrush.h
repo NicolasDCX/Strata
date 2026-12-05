@@ -4,28 +4,48 @@
 
 namespace se::sculpt {
 
-/// Smooths the surface under the brush. Adapts to the mesh density:
+/// Smooths the surface under the brush: softens detail much smaller than the
+/// brush (bumps, dab marks, noise) while keeping the larger form. Calibrated
+/// against Blender 5.3's Smooth brush (essentials preset, strength 0.7) on a
+/// ridge with small bumps (see the README, "Smooth brush"): one pass removes
+/// about two thirds of the bumps and keeps about 93% of the ridge.
 ///
-/// - Sparse region (few vertices per kernel cell): classic Laplacian relaxation,
-///   each vertex moves towards the average of its edge neighbours.
+/// The reach of the filter is a fixed fraction of the brush radius
+/// (kKernelFraction), so it behaves the same whatever the triangle count:
+///
 /// - Dense region: edge-neighbour averaging only reaches a few edges, which on a
-///   dense mesh is a tiny distance, so broad shapes would barely change. Here
-///   the brush first filters at a fixed fraction of its own radius: vertices are
-///   binned into a grid, and each vertex moves along the locally averaged normal
-///   towards the locally averaged surface. The reach of that filter is set in
-///   world units, so it behaves the same whatever the triangle count. One
-///   Laplacian pass then removes the remaining fine noise.
+///   dense mesh is a tiny distance. Here the brush filters on a grid: vertices
+///   are binned into cells kKernelFraction radii wide, and each vertex moves
+///   along the locally averaged normal towards the locally averaged surface.
+///   One Laplacian pass then removes the remaining fine noise.
+/// - Sparse region (fewer than kDenseVerticesPerCell vertices per cell): the
+///   cells would be too sparse to average, so the brush uses Laplacian
+///   relaxation (each vertex towards the average of its edge neighbours). The
+///   reach of one pass grows with the edge length, and the vertices per cell
+///   measure (cell / edge length) squared, so the number of passes is
+///   proportional to the vertices per cell: the same reach as the grid filter.
 ///
-/// Known limitations: smoothing flattens curvature at the scale of the brush (a
-/// sphere slowly shrinks under it), and the dense-mode filter averages in space,
-/// so two surfaces closer together than the kernel can influence each other when
+/// Known limitations: smoothing slowly flattens curvature (a sphere shrinks a
+/// little under repeated passes), and the dense-mode filter averages in space,
+/// so two surfaces closer together than a cell can influence each other when
 /// they face the same way.
 class SmoothBrush final : public Brush {
 public:
-    /// Laplacian passes performed by one dab at strength 1 in sparse regions.
+    /// Upper bound on the Laplacian passes of one dab at strength 1 in sparse
+    /// regions (the bound scales with the strength).
     static constexpr int kMaxPassesPerDab = 4;
-    /// Kernel cell size of the dense-mode filter, as a fraction of the brush radius.
-    static constexpr float kKernelFraction = 0.3f;
+    /// Kernel cell size of the dense-mode filter, as a fraction of the brush
+    /// radius. Features much narrower than about two cells are removed;
+    /// broader ones are kept. (Formerly 0.3, which also flattened forms half
+    /// as wide as the brush: a ridge lost 56% of its height in one pass.)
+    static constexpr float kKernelFraction = 0.1f;
+    /// Dense mode: part of the way to the filtered surface covered by one
+    /// dab, per unit of strength (capped at 1).
+    static constexpr float kKernelAmountPerStrength = 1.0f;
+    /// Sparse mode: Laplacian passes per dab, per unit of strength and per
+    /// vertex in an average occupied cell (capped at kMaxPassesPerDab).
+    /// Calibrated so 82K triangles smooth like the dense meshes.
+    static constexpr float kSparsePassesPerCellVertex = 0.55f;
     /// Average vertices per occupied kernel cell from which a region counts as
     /// dense. Below it a dab falls back to Laplacian passes, whose reach is a
     /// few edges rather than a fraction of the radius, so it smooths much less.
@@ -56,6 +76,9 @@ public:
     /// switch for comparisons.
     static void setDenseThreshold(float verticesPerCell) noexcept;
     [[nodiscard]] static float denseThreshold() noexcept;
+    /// Overrides kKernelFraction, kKernelAmountPerStrength and
+    /// kSparsePassesPerCellVertex. A process-wide switch for calibration runs.
+    static void setTuning(float kernelFraction, float kernelAmountPerStrength, float sparsePassesPerCellVertex) noexcept;
 
     [[nodiscard]] std::string_view name() const noexcept override { return "Smooth"; }
     [[nodiscard]] StrokeMode mode() const noexcept override { return StrokeMode::Dabs; }

@@ -5,6 +5,7 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QCheckBox>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLocale>
@@ -106,6 +107,7 @@ void MainWindow::buildToolbar()
         const char* toolTip;
     };
     const BrushEntry entries[] = {
+        {sculpt::BrushId::Clay, Qt::Key_L, "Build up the surface in layers like clay; hold Ctrl to carve, Shift to smooth"},
         {sculpt::BrushId::Draw, Qt::Key_D, "Raise the surface; hold Ctrl to carve"},
         {sculpt::BrushId::Smooth, Qt::Key_S, "Smooth the surface"},
         {sculpt::BrushId::Move, Qt::Key_M, "Grab the surface and drag it"},
@@ -154,13 +156,32 @@ void MainWindow::buildToolbar()
     });
 
     m_invertAction = addShortcutAction(QStringLiteral("Invert"), QKeySequence(Qt::Key_X),
-                                       QStringLiteral("Invert the brush direction (Draw carves instead of raising)"));
+                                       QStringLiteral("Invert the brush direction (Clay and Draw carve instead of raising)"));
     m_invertAction->setCheckable(true);
     toolbar->addAction(m_invertAction);
     connect(m_invertAction, &QAction::toggled, this, [this](bool checked) {
         m_controller.setInvert(checked);
         m_viewport->refresh();
     });
+
+    toolbar->addSeparator();
+
+    // --- Symmetry ----------------------------------------------------------
+    toolbar->addWidget(makeToolbarLabel(QStringLiteral("Symmetry"), toolbar));
+    const char* const axisNames[3] = {"X", "Y", "Z"};
+    for (u32 axis = 0; axis < 3; ++axis) {
+        auto* box = new QCheckBox(QString::fromLatin1(axisNames[axis]), toolbar);
+        box->setFocusPolicy(Qt::NoFocus); // keep keyboard shortcuts on the window
+        box->setToolTip(QStringLiteral("Mirror strokes across the %1 plane through the model's centre "
+                                       "(several axes: every combination)")
+                            .arg(QString::fromLatin1(axisNames[axis])));
+        toolbar->addWidget(box);
+        m_symmetryBoxes[axis] = box;
+        connect(box, &QCheckBox::toggled, this, [this, axis](bool checked) {
+            const u32 bit = 1u << axis;
+            setSymmetryAxes(checked ? (m_controller.symmetryAxes() | bit) : (m_controller.symmetryAxes() & ~bit));
+        });
+    }
 
     toolbar->addSeparator();
 
@@ -190,6 +211,29 @@ void MainWindow::buildToolbar()
         m_viewport->setCullMode(checked ? render::CullMode::On : render::CullMode::Off);
     });
 
+    // Shading: Z cycles MatCap clay -> MatCap satin -> lit.
+    m_shadingAction = addShortcutAction(QStringLiteral("Shading"), QKeySequence(Qt::Key_Z),
+                                        QStringLiteral("Cycle the viewport shading: MatCap clay, MatCap satin, lit"));
+    toolbar->addAction(m_shadingAction);
+    const auto shadingName = [](render::ShadingMode mode) {
+        switch (mode) {
+        case render::ShadingMode::MatCapClay:
+            return QStringLiteral("Clay");
+        case render::ShadingMode::MatCapSatin:
+            return QStringLiteral("Satin");
+        default:
+            return QStringLiteral("Lit");
+        }
+    };
+    m_shadingAction->setText(shadingName(m_viewport->shading()));
+    connect(m_shadingAction, &QAction::triggered, this, [this, shadingName] {
+        const render::ShadingMode next = m_viewport->shading() == render::ShadingMode::MatCapClay    ? render::ShadingMode::MatCapSatin
+                                         : m_viewport->shading() == render::ShadingMode::MatCapSatin ? render::ShadingMode::Lit
+                                                                                                     : render::ShadingMode::MatCapClay;
+        m_viewport->setShading(next);
+        m_shadingAction->setText(shadingName(next));
+    });
+
     // Keyboard only: brush size.
     QAction* shrink = addShortcutAction(QStringLiteral("Smaller brush"), QKeySequence(Qt::Key_BracketLeft),
                                         QStringLiteral("Decrease the brush radius"));
@@ -197,6 +241,34 @@ void MainWindow::buildToolbar()
                                       QStringLiteral("Increase the brush radius"));
     connect(shrink, &QAction::triggered, this, [this] { scaleRadius(1.0f / 1.15f); });
     connect(grow, &QAction::triggered, this, [this] { scaleRadius(1.15f); });
+
+    // Keyboard only: axis views, Blender's numpad layout. Top-row digits and the
+    // numpad both work; Ctrl shows the opposite side.
+    using AxisView = render::OrbitCamera::AxisView;
+    struct ViewEntry {
+        Qt::Key key;
+        AxisView view;
+        AxisView opposite;
+        const char* name;
+        const char* oppositeName;
+    };
+    const ViewEntry views[] = {
+        {Qt::Key_1, AxisView::Front, AxisView::Back, "Front", "Back"},
+        {Qt::Key_3, AxisView::Right, AxisView::Left, "Right", "Left"},
+        {Qt::Key_7, AxisView::Top, AxisView::Bottom, "Top", "Bottom"},
+    };
+    for (const ViewEntry& entry : views) {
+        for (const bool opposite : {false, true}) {
+            const Qt::KeyboardModifiers control = opposite ? Qt::ControlModifier : Qt::NoModifier;
+            const QString name = QString::fromLatin1(opposite ? entry.oppositeName : entry.name);
+            QAction* action = addShortcutAction(QStringLiteral("%1 view").arg(name), QKeySequence(control | entry.key),
+                                                QStringLiteral("Look at the model from the %1").arg(name.toLower()));
+            action->setShortcuts({QKeySequence(control | entry.key), QKeySequence(control | Qt::KeypadModifier | entry.key)});
+            const AxisView view = opposite ? entry.opposite : entry.view;
+            connect(action, &QAction::triggered, this, [this, view] { m_viewport->snapView(view); });
+            m_viewActions.append({entry.key, opposite, action});
+        }
+    }
 }
 
 void MainWindow::buildStatusBar()
@@ -225,6 +297,17 @@ void MainWindow::selectBrush(sculpt::BrushId id)
 {
     m_controller.setActiveBrush(id);
     syncControlsFromBrush();
+    m_viewport->refresh();
+}
+
+void MainWindow::setSymmetryAxes(u32 axes)
+{
+    m_controller.setSymmetryAxes(axes);
+    for (u32 axis = 0; axis < 3; ++axis) {
+        const QSignalBlocker block(m_symmetryBoxes[axis]);
+        m_symmetryBoxes[axis]->setChecked(((m_controller.symmetryAxes() >> axis) & 1u) != 0);
+    }
+    updateStatus();
     m_viewport->refresh();
 }
 
@@ -293,6 +376,15 @@ void MainWindow::updateStatus()
                               .arg(static_cast<double>(settings.radius), 0, 'f', 2)
                               .arg(std::lround(settings.strength * 100.0f))
                               .arg(settings.invert ? QStringLiteral("  |  inverted") : QString()));
+    if (const u32 axes = m_controller.symmetryAxes(); axes != 0) {
+        QString mirrored;
+        for (u32 axis = 0; axis < 3; ++axis) {
+            if ((axes >> axis) & 1u) {
+                mirrored += QLatin1Char("XYZ"[axis]);
+            }
+        }
+        m_brushLabel->setText(m_brushLabel->text() + QStringLiteral("  |  symmetry %1").arg(mirrored));
+    }
 
     {
         const render::RenderStats& render = m_viewport->renderStats();
@@ -331,6 +423,34 @@ void MainWindow::updateStatus()
     }
 }
 
+QAction* MainWindow::viewActionForPhysicalKey(const QKeyEvent& event) const
+{
+#ifdef Q_OS_WIN
+    // Layouts such as AZERTY put symbols on the unshifted digit row (& for 1),
+    // so the Qt key does not match "1". The Windows virtual key is the physical
+    // digit (or numpad digit) whatever the layout and the Shift state.
+    const quint32 virtualKey = event.nativeVirtualKey();
+    Qt::Key key = Qt::Key_unknown;
+    if (virtualKey >= 0x30 && virtualKey <= 0x39) {        // VK_0..VK_9
+        key = static_cast<Qt::Key>(Qt::Key_0 + static_cast<int>(virtualKey - 0x30));
+    } else if (virtualKey >= 0x60 && virtualKey <= 0x69) { // VK_NUMPAD0..9
+        key = static_cast<Qt::Key>(Qt::Key_0 + static_cast<int>(virtualKey - 0x60));
+    }
+    if (key == Qt::Key_unknown || event.modifiers().testAnyFlags(Qt::AltModifier | Qt::MetaModifier)) {
+        return nullptr;
+    }
+    const bool control = event.modifiers().testFlag(Qt::ControlModifier);
+    for (const ViewAction& entry : m_viewActions) {
+        if (entry.key == key && entry.opposite == control && entry.action->isEnabled()) {
+            return entry.action;
+        }
+    }
+#else
+    (void)event;
+#endif
+    return nullptr;
+}
+
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched == m_viewport && event->type() == QEvent::KeyPress) {
@@ -341,6 +461,10 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
                 action->trigger();
                 return true;
             }
+        }
+        if (QAction* view = viewActionForPhysicalKey(*keyEvent)) {
+            view->trigger();
+            return true;
         }
     }
     return QMainWindow::eventFilter(watched, event);

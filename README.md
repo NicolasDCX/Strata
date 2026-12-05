@@ -11,7 +11,9 @@ This is a foundation, not a finished product. See [Known limitations](#known-lim
 - Procedural icosphere (81,920 triangles by default, configurable)
 - Orbit / pan / zoom camera
 - Mouse picking through a BVH, with a brush cursor drawn on the surface
-- Draw, Smooth and Move brushes with adjustable radius and strength
+- Clay (the startup brush), Draw, Smooth and Move (Grab) brushes with adjustable radius and strength; Clay, Smooth and Grab are calibrated against Blender Sculpt Mode
+- Sculpting symmetry: X, Y and Z checkboxes in the toolbar mirror every stroke across those planes through the model's centre (all combinations: X+Y gives 4 dabs, X+Y+Z 8), for every brush, in the same undo step; Move mirrors its drag per axis; the brush cursor shows the mirrored positions. A stroke on a plane applies once
+- MatCap viewport shading (neutral clay by default, gray satin, or the former lit shading)
 - Undo / redo, one step per stroke, stored as sparse per-vertex deltas
 - Edit cost proportional to the brush footprint: incremental BVH refit and page-based GPU uploads
 - Sculpting on its own thread: input, undo and redo are queued and never block the interface
@@ -29,17 +31,23 @@ This is a foundation, not a finished product. See [Known limitations](#known-lim
 | Input | Action |
 |---|---|
 | Left mouse on the model | Sculpt with the active brush |
-| Ctrl + left mouse | Sculpt with the direction inverted (Draw carves) |
+| Ctrl + left mouse | Sculpt with the direction inverted (Clay and Draw carve) |
 | Shift + left mouse | Smooth, whatever brush is selected |
 | Left mouse on the background, right mouse, or Alt + left mouse | Orbit |
 | Middle mouse, or Shift + right mouse | Pan |
 | Mouse wheel | Zoom |
-| `D` / `S` / `M` | Draw / Smooth / Move brush |
+| `L` / `D` / `S` / `M` | Clay / Draw / Smooth / Move (Grab) brush |
+| `Z` | Cycle the shading: MatCap clay (default), MatCap satin, lit |
 | `[` / `]` | Smaller / larger brush |
 | `X` | Toggle Invert |
+| Symmetry X / Y / Z checkboxes | Mirror strokes across the X, Y and/or Z plane through the model's centre |
 | `F` | Frame the model |
+| `1` / `3` / `7` (digit row or numpad) | Front / right / top view, around the current orbit centre and distance |
+| Ctrl+`1` / Ctrl+`3` / Ctrl+`7` | Back / left / bottom view |
 | `C` | Toggle chunk culling (for comparison; on by default) |
 | Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) | Undo / Redo |
+
+Orbiting continues from a snapped view, including straight down or up from the top and bottom views. With the viewport focused, the physical digit keys also work on layouts whose digit row needs Shift (AZERTY). Shortcuts do not fire while a text field has focus.
 
 Each brush remembers its own radius and strength. Radius is in world units (the sphere has radius 1).
 
@@ -118,6 +126,7 @@ cmake --build --preset release
 | `--move-updates <latest\|all>` | Move updates queued behind the one being applied: only the newest that changes anything is applied (`latest`, default), or every one (`all`). Same final mesh, undo record, dirty pages and (once idle) BVH and cones; only intermediate frames are skipped. See "Latest-wins Move updates" |
 | `--region-overlap <on\|off>` | With `--dab-prepare overlap`: walk each dab's edit region and queue its BVH leaves at the same time as the undo record, average normal and page staging (`on`), or after the brush (`off`, default). Same results bit for bit; see "Large-brush Draw and Smooth at 84M" |
 | `--smooth-kernel <quadratic\|trilinear>` | Blend of Smooth's dense-mode kernel cells: quadratic B-spline over 3x3x3 cells (`quadratic`, default) or the former trilinear blend over 2x2x2 cells (`trilinear`), which creases the surface along the cell planes and leaves angular bands along strokes; see "Smooth bands: kernel-cell creases" |
+| `--sphere-cache <dir>` | Pristine-sphere cache, off by default. If `<dir>` holds a valid file for the requested `--subdivisions`, the sphere loads from it; otherwise it is generated and the file is written there. The mesh is identical bit for bit either way. At 84M, launch to ready-to-sculpt drops from about 37 s to about 12 s, and the file is 1.41 GiB. Use `cache` (ignored by Git). See "Sphere cache for the 84M benchmark sphere" |
 | `--smooth-dense <n>` | Average vertices per kernel cell from which a Smooth dab uses the dense-mode filter instead of Laplacian passes (default 4; 12 before "Smooth strength across mesh resolutions") |
 | `--smooth-binning <parallel\|serial>` | Smooth's kernel grid for dabs of 32K vertices or more: binned on the helper threads, each cell summed in list order (`parallel`, default; 4 bytes per dab vertex), or on the sculpt thread (`serial`). Same results bit for bit; see "Smooth profile at 84M and parallel kernel-grid binning" |
 | `--cone-normals <reuse\|recompute>` | Exact normal cones keep each face normal of their first pass in a per-thread scratch and reuse it in the second (`reuse`, default; 64 KiB per thread), or compute it again (`recompute`). Same cones bit for bit; see "Face normals reused in exact cones" |
@@ -134,18 +143,20 @@ cmake --build --preset release
 | `--gpu-budget <MiB>` | Limit the GPU memory for mesh data: pages are made resident on demand and evicted when the pools are full. Without this option (or the next) the pools are sized for the whole mesh plus spare slots for edits, and every page stays resident |
 | `--gpu-budget-fraction <f>` | The same budget given as a fraction of what one complete copy of the mesh needs, e.g. `0.25` |
 | `--max-upload <MiB>` | Most mesh data copied to the GPU in one frame (the initial fill of whole-mesh pools is not limited). Default 32 |
+| `--shading <clay\|satin\|lit>` | Viewport shading at startup: MatCap clay (default), MatCap gray satin, or the former two-light lit shading. `Z` cycles them |
 | `--selftest <dir>` | Run the scripted smoke test, write screenshots and `report.txt` to `<dir>`, exit 0 on success |
 | `--frame-on-commit on\|off` | Render a frame as soon as an edit is published (`on`), or request one and let Qt deliver the request from its timer (`off`, default). Measured: no net latency gain; the frames then wait for the swap chain and delay input ("Input to frame in the Vulkan viewport at 84M") |
-| `--selftest-scenario <name>` | `standard` (default), `pressure` (fixed views, camera motion, live sculpting, undo/redo; meant to run under a small budget) `history` (repeated undo/redo of typical and strong strokes while frames render back to back; reports the renderer's lock wait, the commands' hold and total, and the scratch), `move`, `smooth`, `latency` (one Draw and one Smooth stroke at radius 0.25 with 120 Hz scripted input; each dab-producing input is linked to its commit and to the first frame that took it; writes `trace_draw.csv` and `trace_smooth.csv`) or `smoothfeel` (Smooth along half of a bumpy Draw ridge from world-space rays, so the same stroke at every level; grazing-light close-ups before, after one pass and after five, with a crest height profile and Smooth's dense/sparse dab count) |
+| `--selftest-scenario <name>` | `standard` (default), `pressure` (fixed views, camera motion, live sculpting, undo/redo; meant to run under a small budget) `history` (repeated undo/redo of typical and strong strokes while frames render back to back; reports the renderer's lock wait, the commands' hold and total, and the scratch), `move`, `smooth`, `latency` (one Draw and one Smooth stroke at radius 0.25 with 120 Hz scripted input; each dab-producing input is linked to its commit and to the first frame that took it; writes `trace_draw.csv` and `trace_smooth.csv`) `startup` (process launch to ready-to-sculpt: main, controller ready, first frame submitted, the sphere cache's stages and the startup mesh hash; then exits) `matcap` (the same sculpt from the same cameras under each shading), `clayfeel` (Clay building a brow in stages, an overlapping blend stroke and a Ctrl carve, then the same strokes with Draw), `brow` (the acceptance test: Clay brow, Grab pull from the side, Shift-Smooth with Grab selected, with crest profiles after each step) or `smoothfeel` (Smooth along half of a bumpy Draw ridge from world-space rays, so the same stroke at every level; grazing-light close-ups before, after one pass and after five, with a crest height profile and Smooth's dense/sparse dab count) |
 | `--selftest-reference <dir>` | Compare the deterministic captures of this run with an earlier run in `<dir>` (only where every visible chunk is drawn) |
+| `--selftest-perf` | Also run the self-test's frame-time measurement batches (standard: about a minute more; pressure: the loaded measurements). Off by default: they only measure |
 
 ## Tests
 
 ```powershell
-ctest --preset release
+.\scripts\test.ps1
 ```
 
-Runs the Geometry and Sculpt/Application test suites. They do not create a window or touch the GPU.
+Builds the release preset and runs the quick tier (unit tests without the serial/parallel equivalence sweeps, about 2 s). `.\scripts\test.ps1 unit` runs every unit test (`ctest --preset release`, about 9 s), and `.\scripts\test.ps1 editor` adds the editor self-tests at the default level (about 47 s). The unit tests do not create a window or touch the GPU. docs/Development.md, "Tests", says which tier to run for which change.
 To build only the engine libraries, the tests and the benchmark (no Qt, no Vulkan):
 
 ```powershell
@@ -1468,7 +1479,90 @@ The kernel pass reads 27 cells instead of 8 and is about 1.7 times slower: +0.5 
 
 **Adopted** as the default for correctness. `--smooth-kernel trilinear` (`strilinear` in `se_bench`) restores the old blend for comparison. A cheaper evaluation, such as per-cell normalised normals computed once per dab, is left for the performance work.
 
-### Smooth strength across mesh resolutions (fix, default)
+### Clay, Grab and Smooth against Blender Sculpt Mode (default)
+
+Reference: Blender 5.3, essentials brush presets, driven through its real interactive stroke path with simulated mouse events (`tools/ClayReference`). Same icosphere, same strokes in world space. The same sequences run here with `se_bench claydump`.
+
+**Shading.** The viewport now uses a MatCap by default: a neutral clay with a broad wrapped key and a soft sheen, so ridges, dents and changes of curvature read as the view orbits. `Z` or `--shading` switches to a gray satin MatCap or the former lit shading.
+
+**Clay (new, the startup brush).** Blender's standard Clay brush, not Clay Strips: each dab finds the area centre (mean position within 0.5 radius) and area normal (normals within 0.75 radius), puts a plane 0.65 radius above it along the stroke direction, and moves every vertex towards that plane by strength × falloff. Falloff is flat to 0.65 of the radius, then smoothstep. Dabs every 0.1 radius. Ctrl carves (plane below), Shift smooths. Defaults: radius 0.25, strength 0.3.
+
+Crest height × 1000 on the 327,680-triangle sphere, radius 0.3, strength 0.3:
+
+| Stroke | Blender | Ours |
+|---|---|---|
+| brow, after passes 1 / 2 / 3 | 42 / 85 / 128 | 42 / 84 / 126 |
+| over an existing narrow bump, 3 passes | 170 | 175 |
+| Ctrl carve, 3 passes | −110 | −120 |
+| 6 passes over one spot, centre / maximum | 52 / 57 | 58 / 62 |
+
+- Each pass adds a flat-topped layer; overlapping strokes merge into it and an existing bump is absorbed. Repeated passes over the same spot do not grow a narrow ridge or spike: the maximum stays within 10% of the centre.
+- The same numbers within ±2 at 1.3M triangles.
+
+**Grab (Move): evaluated, unchanged.** Pull, reversal past the start point and release under load behave as in Blender. Displacement against distance from the grabbed point (radius 0.4) follows Blender's curve within 0.06 of the drag. The one difference: the grabbed point follows the pointer fully here (strength 1) and lags at 0.4 of the drag in Blender (its default strength 0.4). Kept at 1, since the pointer staying on the surface is what pulling a silhouette needs; strength 0.4 reproduces Blender. Under load (`--subdivisions 10 --selftest-scenario move`, 21M triangles, 500 Hz input): no input is still queued at release, the final update is applied 15–16 ms after release at radius 0.125, 0.25 and 0.5, and the mesh hashes do not depend on `--move-updates`.
+
+**Smooth: recalibrated.** On a ridge (height 0.06) with small bumps on its crest (height 0.015), the former filter (kernel cells 0.3 radius, strength 0.5) flattened the ridge with the bumps. Now kernel cells are 0.1 radius, one dab covers strength × the way to the filtered surface, sparse meshes run Laplacian passes in proportion to the vertices per cell (so 82K triangles smooth like dense meshes), and the default strength is 0.7, Blender's.
+
+Share of the height left (radius 0.3):
+
+| | bumps, 1 pass | bumps, 3 passes | ridge, 1 pass | ridge, 3 passes |
+|---|---|---|---|---|
+| Blender (327,680 triangles, strength 0.7) | 0.32 | 0.02 | 0.93 | 0.79 |
+| former filter (strength 0.5) | −0.08 | – | 0.44 | ≈ 0 |
+| now, 82K / 328K / 1.3M / 21M triangles | 0.39 / 0.35 / 0.40 / 0.42 | 0.03 (328K) | 0.93 / 0.92 / 0.93 / 0.94 | 0.79 (328K) |
+
+The banding check (`--selftest-scenario smoothfeel`, 81,920 and 21M triangles) shows the same crest profile at both, and no diagonal bands under grazing light or in a high-pass map; faint arcs remain near the stroke end at 21M only.
+
+**Shift-Smooth.** Shift while Clay, Draw or Grab is selected smooths with the selected brush's radius and Smooth's own strength; the selected brush stays selected.
+
+**Acceptance (`--subdivisions 8 --selftest-scenario brow`, 1.3M triangles).** Clay brow (3 passes, radius 0.3, strength 0.3), crest × 1000 at x = −0.5…0.5: 40 71 97 120 125 126 125 121 98 71 40. Grab from the side (radius 0.4, strength 1) pulls the right end forward and up: … 125 137 150 133. One Shift-Smooth pass along the brow: 38 69 95 116 123 124 123 124 135 147 131, softened with the form kept.
+
+**Timings at 84M (measured).** See "Clay and the recalibrated Smooth at 84M".
+
+### Clay and the recalibrated Smooth at 84M (measurement only)
+
+Measured source: `027e252` plus the uncommitted brush work. 84M triangles (level 11), 11 helpers, every editor default, sphere loaded from the cache.
+
+**Runs.**
+- Per dab: `se_bench adjacency 11 11 pgather pmark pregion pprep nooreg`, radius 0.25, two rounds alternating the current Smooth with the former tuning (`SE_SMOOTH_TUNING=0.3,2,0.55`, which `se_bench` now reads in every mode).
+- Controller strokes: `se_bench rates 11 11 only=clay` (every radius and rate), `only=smooth` (two rounds each tuning), `only=draw rad=0.25` (control), and `se_bench rates 10 11 only=clay rad=0.25`.
+
+**Per dab, radius 0.25 (ms, two rounds):**
+
+| Brush | Dab | Brush stage | Gather | Normals | BVH |
+|---|---|---|---|---|---|
+| Clay | 25.7; 23.5 | 1.22; 1.15 | 8.70; 7.66 | 8.44; 7.63 | 6.25; 5.97 |
+| Draw | 21.8; 19.8 | 0.36; 0.32 | 7.70; 6.77 | 7.13; 6.49 | 5.53; 5.28 |
+| Smooth, now | 25.5; 23.9 | 7.59; 6.98 | 6.53; 5.88 | 5.85; 5.59 | 4.68; 4.64 |
+| Smooth, former tuning | 27.1; 27.0 | 7.81; 7.67 | 6.56; 6.47 | 6.46; 6.51 | 5.37; 5.38 |
+| Move | 13.9; 13.4 | 0.46; 0.43 | — | 6.40; 6.17 | 5.09; 4.98 |
+
+A Clay dab costs about 18% more than a Draw dab: its area sums add about 0.85 ms, and it moves every vertex of the footprint (579K against 522K for Draw, whose falloff reaches zero at the rim). The rest is the shared geometry work.
+
+**Controller strokes at 1.5 units per second (p50 / p95, ms):**
+
+| Brush, radius | Rate | Dabs/s | Queued max / at release | Drain after release | Input to visible | Dab |
+|---|---|---|---|---|---|---|
+| Clay 0.0625 | 60 / 120 / 240 Hz | 240 | 1 / 0 | 3–11 ms | 17 / 17 (12 at 240 Hz) | 2.4–2.6 / 3.0–3.1 |
+| Clay 0.125 | 60 / 120 / 240 Hz | 120 | 1–2 / 0–1 | 2–12 ms | 13–17 / 17–21 | 5.8–6.0 / 6.5–6.9 |
+| **Clay 0.25** | 60 / 120 / 240 Hz | **44–45 (60 asked)** | **32–129 / 32–129** | **742–787 ms** | **384–425 / 717–747** | 22.3–22.5 / 23.8–25.4 |
+| Clay 0.25 at 21M | 60 / 120 / 240 Hz | 61 | 1 / 0 | 5 ms | 13–17 / 17–21 | 4.8–5.0 / 5.4–5.6 |
+| Draw 0.25 (control) | 60 / 120 / 240 Hz | 27–34 | 3–6 / 0 | 0 ms | 25–33 / 30–34 | 18.4–20.6 / 20.4–26.8 |
+| Smooth 0.25, now | 60 / 120 / 240 Hz | 24 | 2–9 / 0–1 | 0 ms | 34–38 / 34–50 | 27.5–33.0 / 30.3–37.8 |
+| Smooth 0.25, former | 60 / 120 / 240 Hz | 24 | 2–8 / 0–2 | 0–4 ms | 33–34 / 34–42 | 26.8–27.9 / 30.4–35.5 |
+
+**Findings.**
+- **Smooth's recalibration costs nothing measurable.** The smaller cells and the new strengths leave the dab cost within run-to-run variation, both per dab and in the controller (one round of the current tuning was slower at radius 0.25 and the other equal; the other radii are equal).
+- **Clay keeps up at 84M up to radius 0.125, and at 21M at every radius.**
+- **Clay at 84M, radius 0.25, falls behind.** Its dabs are 0.1 radius apart (Draw's 0.25), so a brisk stroke asks for 60 dabs per second, at 22.5 ms each: 135% of the sculpt thread. It completes 44 per second, the queue grows for the whole stroke, the work finishes about 0.75 s after release and inputs become visible 0.4–0.75 s late. All of it is dab work owed for distance travelled, not redundant input work, so latest-wins coalescing does not apply.
+- Draw and Move are unchanged from the earlier checkpoints.
+
+**Options for large Clay brushes at 84M (not implemented).**
+1. **One geometry pass for the dabs that are waiting:** when the sculpt thread is behind, apply the dabs of every queued Clay input to the positions, then compute normals, refit the BVH and publish once for their combined footprint. About 21 of the 22.5 ms per dab is that shared work, and consecutive dabs 0.1 radius apart overlap almost entirely, so a backlog would cost little more than one dab. When the thread keeps up, nothing changes. The catch: the later dabs in a batch compute their area normal from slightly stale normals.
+2. **Wider Clay spacing when dabs are large:** for example 0.2 radius for dabs of more than 256K vertices. It halves the dab rate, but brings back the faint ribs seen at 0.25 radius under the MatCap.
+3. **Accept it:** a radius of 0.25 on 84M triangles moves 579K vertices per dab, and it stays usable at slower stroke speeds (44 dabs per second is 1.1 units per second at this radius).
+
+### Smooth strength across mesh resolutions (fix, default; recalibrated since, see "Clay, Grab and Smooth against Blender Sculpt Mode")
 
 Measured source: `b1de3fb` plus the uncommitted work.
 
@@ -1501,6 +1595,65 @@ Measured source: `b1de3fb` plus the uncommitted work.
 - **Tests:** all 211 pass. `BrushTest.SmoothResultDoesNotDependOnVertexOrder` checks the Laplacian pass, so it now forces sparse mode, whose result it predicts.
 
 **Also seen (not changed).** At 21M, with an extreme contrast stretch only, the Draw-only ridge shows faint overlapping arcs on its slopes. They are probably Draw's dab spacing, and they are not visible in the normal renders.
+
+### Sphere cache for the 84M benchmark sphere (opt-in)
+
+Measured source: `027e252` plus the uncommitted measurement notes.
+
+**What it stores.** `geo::makeIcosphereCached` (`src/Geometry/IcosphereCache.h`) saves the pristine sphere's flat arrays. These are the vertex positions and the triangle indices, both after spatial ordering, exactly as `makeIcosphere` hands them to the `Mesh` constructor. Loading then builds the `Mesh` from the same arrays, so the result is bit-identical by construction. The page layout is not stored, because the mesh is built with whatever `MeshLayout` is requested.
+
+**File format.**
+- A 64-byte header: magic `SEICOSPH`, a format version, a generator version, the generation settings (subdivisions, radius bits, vertex order), the vertex and triangle counts, and a 64-bit checksum of the payload.
+- Then the raw positions (12 bytes per vertex) and indices (12 bytes per triangle).
+- The file name repeats the settings and versions: `icosphere_L11_r1_spatial_f1_g1.bin`.
+- **Rejection.** A file is ignored, regenerated and overwritten if any of these is true:
+  - the magic, either version or the settings differ;
+  - the size is not exact;
+  - the checksum fails.
+  The reason is reported. `kIcosphereGeneratorVersion` must be bumped whenever subdivision or spatial ordering changes its output.
+- **Safe writes.** The file is written to `.partial` and renamed, so an interrupted write never leaves a valid-looking file. `cache/` and `*.bin.partial` are in `.gitignore`.
+- **Tests.** `IcosphereCacheTests` cover a bit-identical round trip (positions, indices, order and normals) and each rejection reason.
+
+**Use.** Off by default: no directory means generate, as before.
+- Editor: `--sphere-cache <dir>`.
+- `se_bench`: `cache=<dir>` (every mode; `adjacency` prints the cache stages).
+- Self-test: `--selftest-scenario startup` records launch to ready.
+
+**Identical results at 84M** (L11, 83,886,080 triangles):
+- **Startup hash** `52dfc498e7fa8534` in all 7 editor runs and all 8 `se_bench repeat` controllers: generated, cache-creating and cache-loaded alike.
+- **Stroke hashes from fresh controllers** (`se_bench repeat 11 11 draw|smooth 0.25 2 fresh [cache=cache]`) are identical generated and loaded: Draw `d5ee7de146d3d235`, Smooth `0a9d045526ab3925`. After undo, 0 positions and 0 normals differ from startup in every case.
+
+**Launch to ready-to-sculpt** (editor, `--subdivisions 11 --selftest-scenario startup`). "Ready" is the first frame submitted, after the whole mesh is uploaded to the GPU. Runs went in the order gen, create, load, gen, create, load, load. Times in ms:
+
+| | runs | ready to sculpt | sphere: generate / read + checksum / write | Mesh build | BVH | renderer init → first frame |
+|---|---|---|---|---|---|---|
+| fresh generation | 2 | 37,906 · 36,609 | 25,338 · 24,813 / – / – | 6,895 · 6,821 | 2,189 · 2,098 | 3,154 · 2,543 |
+| first-time cache creation | 2 | 42,083 · 38,788 | 27,029 · 25,969 / – / 864 · 679 | 8,098 · 7,252 | 2,297 · 2,106 | 3,328 · 2,447 |
+| repeated load | 3 | 11,898 · 12,141 · 12,187 | – / 404 · 431 · 406 / – | 6,970 · 6,856 · 6,931 | 1,679 · 2,115 · 2,100 | 2,514 · 2,426 · 2,413 |
+
+- **Cache file: 1,509,949,528 bytes (1.41 GiB).**
+- **A load saves about 25 s per launch**: 36.6–37.9 s → 11.9–12.2 s.
+- **Creating the cache costs 0.7–0.9 s on top of a fresh generation** (checksum and write). The two creation runs ended 0.9–4.2 s later than the fresh ones, mostly through generation and build variance (generation 24.8–27.0 s across all four runs).
+- **Break-even: the first run after the one that creates the cache.** One load repays the one-time cost about 25 times over.
+
+**Where a loaded start spends its 12 s:**
+1. **`Mesh` construction from the arrays: 6.9 s, the largest item.** It builds the adjacency, normals and pages. The cache stores only the "simplest representation", so this is still computed.
+2. **Renderer: 2.4–2.5 s** from the start of resource creation to the first frame. The whole-mesh GPU upload is 0.5 s of that; the rest is pool allocation, pipelines and the first frame.
+3. **BVH build: 1.7–2.1 s.**
+4. **Read: 0.35–0.38 s** for 1.41 GiB, about 4 GB/s. The file was in the operating system's cache in these runs. A cold read from disk was not measured and will be slower, by roughly the drive's sequential read time.
+5. **Checksum: 0.06 s.**
+6. **Process launch to `main`: 11–19 ms.**
+
+Storing the adjacency (or the whole paged mesh) and the BVH as well would remove most of the remaining 9 s before the renderer starts. That needs a larger, layout-dependent format, so it was not done here.
+
+**For future tests at 84M:**
+
+```powershell
+.\build\release\bin\SculptEngine.exe --subdivisions 11 --sphere-cache cache <other options>
+.\build\release\bin\se_bench.exe <mode> 11 ... cache=cache
+```
+
+The first run with a missing or stale file writes `cache\icosphere_L11_r1_spatial_f1_g1.bin`; later runs load it.
 
 ### Latest-wins Move updates (default)
 
@@ -2116,6 +2269,7 @@ At 21M the frame no longer waits for the sculpt thread: frame CPU p95 drops from
 - **Renderer CPU per frame** is about 0.05 ms higher at 5.2M than with the removed fully resident path (pages requested and page table written every frame). Not visible in frame pacing; not profiled further.
 - **Draw calls under a budget.** Pool slots are reused out of order, so merging adjacent slots finds fewer runs than with whole-mesh pools.
 - **Copy-on-write reserve.** Spare vertex slots are kept for edited pages so that edits always reach the screen: an eighth of the page count in whole-mesh pools (7.5 MiB at 5.2M), an eighth of the pool under a budget, which leaves that much less for the view. A stroke that changes more pages within one frame-slot cycle than there are spares draws the extra ones a frame late.
+- **Symmetry near a plane.** The planes go through the centre of the model's bounds at startup and stay there. Mirrored brush centres closer than 5% of the radius count as one dab, so a stroke on a plane applies once. Just beyond that, the two spheres overlap and Draw, Smooth and Clay apply both dabs to the shared vertices one after the other, so the seam gets up to twice the effect, as in other sculpting tools. Move sums the mirrored drags there instead, so vertices on the plane stay on it. Each mirrored dab costs as much as a normal one: X+Y+Z makes a stroke 8 times as expensive.
 - **Chunk membership is fixed.** A chunk is a fixed set of triangles. Its tree and the top-level tree are rebuilt after edits, but triangles never move to another chunk, so after extreme stretching chunk boxes overlap more than a fresh partition would.
 - **Adjacency is still 40% of the mesh memory** with the compact default (82 of 202 MiB at 5.2M triangles; wide: 140 of 260). `--neighbors derived` halves it (41 MiB, mesh 162 MiB) but makes Smooth 3 to 6% slower per edit, so it is opt-in (see "Derived neighbours").
 - **Parallel speed-up is modest.** Helper threads give about 2.3x on large dabs (21M Draw 21 → 9 ms with 11 helpers) and little on small ones. The gather, the BVH leaf marking and the edit-region walk are parallel (the walk only 2.2 to 2.5x: random accesses to a per-vertex stamp array); the undo record, the average normal and the de-duplication in undo/redo's normal update are still serial.

@@ -15,6 +15,10 @@ namespace se::render {
 /// stay counter-clockwise for the rasterizer.
 class OrbitCamera {
 public:
+    /// Axis-aligned views (Blender's numpad layout: 1 front, 3 right, 7 top,
+    /// with Ctrl for the opposite side).
+    enum class AxisView { Front, Back, Right, Left, Top, Bottom };
+
     /// Rotates around the target. Arguments are pointer deltas in pixels.
     void orbit(float deltaX, float deltaY) noexcept;
 
@@ -32,12 +36,26 @@ public:
         m_yaw = yaw;
         m_pitch = pitch;
     }
+    /// Looks along a world axis, keeping the target and distance. Front looks
+    /// down -Z (eye on +Z), Right down -X, Top down -Y with +Z towards the
+    /// bottom of the screen; Bottom has +Z towards the top. Later orbit() calls
+    /// continue from the snapped yaw and pitch.
+    void snapTo(AxisView view) noexcept;
+
     /// Centres the target on the box and backs off until it fits the view.
     void frame(const geo::Aabb& bounds) noexcept;
 
     [[nodiscard]] glm::vec3 eye() const noexcept;
     [[nodiscard]] glm::vec3 target() const noexcept { return m_target; }
     [[nodiscard]] float distance() const noexcept { return m_distance; }
+    [[nodiscard]] float yaw() const noexcept { return m_yaw; }
+    [[nodiscard]] float pitch() const noexcept { return m_pitch; }
+    /// Camera basis in world space (unit, orthogonal). Derived from yaw and
+    /// pitch rather than from a fixed world up, so it stays well defined when
+    /// looking straight down or up.
+    [[nodiscard]] glm::vec3 forward() const noexcept;
+    [[nodiscard]] glm::vec3 right() const noexcept;
+    [[nodiscard]] glm::vec3 up() const noexcept;
 
     [[nodiscard]] glm::mat4 view() const noexcept;
     [[nodiscard]] glm::mat4 projection(float aspect) const noexcept;

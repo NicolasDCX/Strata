@@ -18,9 +18,13 @@
 #include <QScreen>
 #include <QTextStream>
 #include <QWheelEvent>
+#include <QElapsedTimer>
 #include <QTimer>
 
 #include <glm/geometric.hpp>
+#include <array>
+#include <map>
+#include <tuple>
 
 #include <algorithm>
 #include <chrono>
@@ -141,6 +145,43 @@ public:
 
 private:
     std::function<void(const TracedPointerEvent&)> m_handler;
+};
+
+/// Installed on the application for the whole self-test: swallows the window
+/// system's own input (spontaneous mouse, wheel, key, tablet and touch events),
+/// so that a real mouse over the window or a key press elsewhere cannot add
+/// inputs to the scripted strokes. The script's own QMouseEvent / QKeyEvent /
+/// QWheelEvent are sent with sendEvent, are not spontaneous, and pass.
+class RealInputBlocker final : public QObject {
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->spontaneous()) {
+            switch (event->type()) {
+            case QEvent::MouseMove:
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseButtonRelease:
+            case QEvent::MouseButtonDblClick:
+            case QEvent::Wheel:
+            case QEvent::KeyPress:
+            case QEvent::KeyRelease:
+            case QEvent::ShortcutOverride:
+            case QEvent::TabletMove:
+            case QEvent::TabletPress:
+            case QEvent::TabletRelease:
+            case QEvent::TouchBegin:
+            case QEvent::TouchUpdate:
+            case QEvent::TouchEnd:
+                ++swallowed;
+                return true;
+            default:
+                break;
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+    int swallowed = 0;
 };
 
 constexpr int kStepDelayMs = 120;
@@ -272,9 +313,9 @@ double differingFraction(const QImage& a, const QImage& b)
 } // namespace
 
 SelfTest::SelfTest(MainWindow& window, app::AppController& controller, const QString& outputDirectory, Scenario scenario,
-                   const QString& referenceDirectory)
+                   const QString& referenceDirectory, bool measurePerformance)
     : m_window(window), m_controller(controller), m_outputDirectory(outputDirectory),
-      m_referenceDirectory(referenceDirectory), m_scenario(scenario)
+      m_referenceDirectory(referenceDirectory), m_scenario(scenario), m_measurePerformance(measurePerformance)
 {
 }
 
@@ -361,6 +402,9 @@ void SelfTest::stroke(const QPointF& from, const QPointF& to, int samples, Qt::K
 void SelfTest::start()
 {
     QDir().mkpath(m_outputDirectory);
+    auto* blocker = new RealInputBlocker(this);
+    m_realInputBlocker = blocker;
+    QCoreApplication::instance()->installEventFilter(blocker);
     if (m_scenario == Scenario::Pressure) {
         buildPressureSteps();
     } else if (m_scenario == Scenario::History) {
@@ -375,6 +419,14 @@ void SelfTest::start()
         buildSmoothFeelSteps();
     } else if (m_scenario == Scenario::Startup) {
         buildStartupSteps();
+    } else if (m_scenario == Scenario::MatCap) {
+        buildMatCapSteps();
+    } else if (m_scenario == Scenario::ClayFeel) {
+        buildClayFeelSteps();
+    } else if (m_scenario == Scenario::Brow) {
+        buildBrowSteps();
+    } else if (m_scenario == Scenario::Symmetry) {
+        buildSymmetrySteps();
     } else {
         buildStandardSteps();
     }
@@ -605,8 +657,71 @@ void SelfTest::buildStandardSteps()
     });
 
     // Frame times with culling off / on / one draw per chunk, in a fully
-    // visible and in a partially visible view.
-    m_steps.push_back([this] { runRenderMeasurements(); });
+    // visible and in a partially visible view. They take about a minute of
+    // presented frames and check nothing, so they run only with --selftest-perf.
+    m_steps.push_back([this] {
+        if (m_measurePerformance) {
+            runRenderMeasurements();
+        } else {
+            note(QStringLiteral("render measurements skipped (add --selftest-perf to run them)"));
+        }
+    });
+
+    // View hotkeys: 1 / 3 / 7 (row and numpad), Ctrl for the opposite side,
+    // sent to the viewport as real key events and routed through MainWindow.
+    m_steps.push_back([this] {
+        ViewportWindow& viewport = m_window.viewport();
+        render::OrbitCamera& camera = viewport.camera();
+        const glm::vec3 target = camera.target();
+        const float distance = camera.distance();
+        const float yaw = camera.yaw();
+        const float pitch = camera.pitch();
+        struct ViewKey {
+            Qt::Key key;
+            Qt::KeyboardModifiers modifiers;
+            glm::vec3 forward;
+            glm::vec3 up;
+            const char* name;
+        };
+        const ViewKey keys[] = {
+            {Qt::Key_1, Qt::NoModifier, {0, 0, -1}, {0, 1, 0}, "front"},
+            {Qt::Key_1, Qt::ControlModifier, {0, 0, 1}, {0, 1, 0}, "back"},
+            {Qt::Key_3, Qt::KeypadModifier, {-1, 0, 0}, {0, 1, 0}, "right"},
+            {Qt::Key_3, Qt::ControlModifier | Qt::KeypadModifier, {1, 0, 0}, {0, 1, 0}, "left"},
+            {Qt::Key_7, Qt::NoModifier, {0, -1, 0}, {0, 0, -1}, "top"},
+            {Qt::Key_7, Qt::ControlModifier, {0, 1, 0}, {0, 0, 1}, "bottom"},
+        };
+        std::vector<QImage> images;
+        for (const ViewKey& entry : keys) {
+            camera.set(target, distance, yaw, pitch); // start each from the off-axis view
+            QKeyEvent press(QEvent::KeyPress, entry.key, entry.modifiers);
+            QCoreApplication::sendEvent(&viewport, &press);
+            const QString name = QString::fromLatin1(entry.name);
+            check(glm::dot(camera.forward(), entry.forward) > 0.9999f && glm::dot(camera.up(), entry.up) > 0.9999f &&
+                      glm::length(camera.target() - target) < 1e-6f && camera.distance() == distance,
+                  QStringLiteral("%1 key shows the %2 view around the same target and distance")
+                      .arg(QKeySequence(entry.modifiers | entry.key).toString(), name));
+            images.push_back(capture(QStringLiteral("11b_view_%1.png").arg(name)));
+        }
+        bool distinct = true;
+        for (std::size_t a = 0; a < images.size(); ++a) {
+            for (std::size_t b = a + 1; b < images.size(); ++b) {
+                distinct = distinct && images[a] != images[b];
+            }
+        }
+        check(distinct, QStringLiteral("the six axis views render six different images"));
+
+        // Orbiting on from the top view moves the camera a little, without a flip.
+        viewport.snapView(render::OrbitCamera::AxisView::Top);
+        const glm::vec3 upTop = camera.up();
+        viewport.pointerPress(viewportPoint(0.02, 0.02), Qt::RightButton, Qt::NoModifier);
+        viewport.pointerMove(viewportPoint(0.02, 0.02) + QPointF(4.0, -6.0));
+        viewport.pointerRelease();
+        check(glm::dot(camera.up(), upTop) > 0.99f && camera.forward().y < -0.99f,
+              QStringLiteral("orbiting from the top view continues smoothly"));
+        camera.set(target, distance, yaw, pitch);
+        viewport.refresh();
+    });
 
     // Real Qt input events: mouse events delivered to the viewport window and a
     // keyboard shortcut routed through MainWindow's event filter.
@@ -699,6 +814,14 @@ void SelfTest::runNextStep()
         return;
     }
 
+    if (!m_runClock.isValid()) {
+        m_runClock.start();
+    }
+    const qint64 nowMs = m_runClock.elapsed();
+    if (m_nextStep > 0) {
+        m_stepTimesMs.emplace_back(m_nextStep, nowMs - m_stepStartMs);
+    }
+    m_stepStartMs = nowMs;
     if (m_nextStep < m_steps.size()) {
         m_steps[m_nextStep++]();
         if (!m_holding) {
@@ -733,8 +856,8 @@ double percentile(std::vector<T> samples, double q)
 
 void SelfTest::runLiveStroke(bool reframe, double radiusX, double radiusY, const QString& captureName)
 {
-    constexpr int kLiveSamples = 500;
-    constexpr int kSampleIntervalMs = 2;
+    static constexpr int kLiveSamples = 500;
+    static constexpr int kSampleIntervalMs = 2;
 
     holdSteps();
     m_window.selectBrush(sculpt::BrushId::Draw);
@@ -755,12 +878,21 @@ void SelfTest::runLiveStroke(bool reframe, double radiusX, double radiusY, const
     m_liveSample = 0;
     viewport.pointerPress(pointAt(0), Qt::LeftButton, {});
 
+    // Windows timers fire every 10-16 ms, not every 2 ms: each tick sends every
+    // input that is due by then, so the stroke lasts kLiveSamples * 2 ms (about
+    // 1 s) instead of about 8 s, with inputs arriving in small bursts as they do
+    // from a fast mouse between frames.
+    auto clock = std::make_shared<QElapsedTimer>();
+    clock->start();
     auto* timer = new QTimer(this);
     timer->setTimerType(Qt::PreciseTimer);
-    connect(timer, &QTimer::timeout, this, [this, timer, pointAt, before, undoBefore, captureName] {
+    connect(timer, &QTimer::timeout, this, [this, timer, clock, pointAt, before, undoBefore, captureName] {
         ViewportWindow& view = m_window.viewport();
-        if (++m_liveSample <= kLiveSamples) {
-            view.pointerMove(pointAt(m_liveSample));
+        if (m_liveSample < kLiveSamples) {
+            const int due = std::clamp(static_cast<int>(clock->elapsed() / kSampleIntervalMs), m_liveSample + 1, kLiveSamples);
+            while (m_liveSample < due) {
+                view.pointerMove(pointAt(++m_liveSample));
+            }
             return;
         }
         timer->stop();
@@ -1375,6 +1507,397 @@ void SelfTest::buildSmoothSteps()
     });
 }
 
+void SelfTest::buildBrowSteps()
+{
+    const auto front = [](float x, float y) { return geo::Ray{{x, y, 5.0f}, {0.0f, 0.0f, -1.0f}}; };
+    // Seen from +X: y up, z towards the viewer's left.
+    const auto side = [](float y, float z) { return geo::Ray{{5.0f, y, z}, {-1.0f, 0.0f, 0.0f}}; };
+    const auto line = [this](const auto& rayAt, float a0, float b0, float a1, float b1, int updates, app::StrokeModifiers modifiers) {
+        check(m_controller.beginStroke(rayAt(a0, b0), modifiers), QStringLiteral("stroke starts on the mesh"));
+        for (int i = 1; i <= updates; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(updates);
+            m_controller.updateStroke(rayAt(a0 + (a1 - a0) * t, b0 + (b1 - b0) * t));
+        }
+        m_controller.endStroke();
+        m_controller.waitUntilIdle();
+    };
+    // Crest of the brow (highest point above the unit sphere along y, per x)
+    // and its forward reach (largest z) at x = 0.25, from front rays.
+    const auto profile = [this, front](const QString& label) {
+        QString crest;
+        for (float x = -0.5f; x <= 0.501f; x += 0.1f) {
+            float best = 0.0f;
+            for (float y = 0.1f; y <= 0.55f; y += 0.01f) {
+                if (const auto hit = m_controller.pick(front(x, y))) {
+                    best = std::max(best, glm::length(hit->position) - 1.0f);
+                }
+            }
+            crest += QStringLiteral(" %1").arg(static_cast<int>(std::lround(best * 1000.0f)));
+        }
+        QString reach;
+        for (float y = 0.15f; y <= 0.551f; y += 0.05f) {
+            const auto hit = m_controller.pick(geo::Ray{{0.25f, y, 5.0f}, {0.0f, 0.0f, -1.0f}});
+            reach += QStringLiteral(" %1").arg(hit ? static_cast<int>(std::lround(hit->position.z * 1000.0f)) : 0);
+        }
+        note(QStringLiteral("%1: crest height x1000 at x = -0.5..0.5 by 0.1:%2; surface z x1000 at x = 0.25, y = 0.15..0.55 by 0.05:%3")
+                 .arg(label, crest, reach));
+    };
+    struct View {
+        const char* name;
+        glm::vec3 target;
+        float distance;
+        float yaw;
+        float pitch;
+    };
+    static const View kViews[] = {{"front", glm::vec3(0.0f, 0.2f, 0.95f), 1.6f, 0.0f, 0.12f},
+                                  {"three_quarter", glm::vec3(0.1f, 0.2f, 0.9f), 1.5f, 0.65f, 0.30f},
+                                  {"side", glm::vec3(0.0f, 0.2f, 0.85f), 1.5f, 1.5708f, 0.0f}};
+    const auto captureAll = [this](const QString& stage) {
+        for (const View& view : kViews) {
+            render::OrbitCamera camera;
+            camera.set(view.target, view.distance, view.yaw, view.pitch);
+            m_window.viewport().camera() = camera;
+            capture(QStringLiteral("brow_%1_%2.png").arg(stage, QString::fromLatin1(view.name)));
+        }
+    };
+
+    m_steps.push_back([this, profile, captureAll] {
+        note(QStringLiteral("%1 triangles").arg(m_controller.mesh().triangleCount()));
+        m_window.viewport().setShading(render::ShadingMode::MatCapClay);
+        profile(QStringLiteral("sphere"));
+        captureAll(QStringLiteral("0_sphere"));
+    });
+    // 1. Clay: three passes along the brow, radius 0.3, strength 0.3.
+    m_steps.push_back([this, front, line, profile, captureAll] {
+        m_controller.setActiveBrush(sculpt::BrushId::Clay);
+        m_controller.setRadius(0.3f);
+        m_controller.setStrength(0.3f);
+        for (int pass = 0; pass < 3; ++pass) {
+            const float s = pass % 2 == 0 ? -0.4f : 0.4f;
+            line(front, s, 0.3f, -s, 0.3f, 160, {});
+        }
+        profile(QStringLiteral("1 Clay brow (r 0.3, s 0.3, 3 passes)"));
+        captureAll(QStringLiteral("1_clay"));
+    });
+    // 2. Grab from the side: take the brow's profile at x = 0.25 and pull it
+    // forward and a little up, radius 0.4, strength 1 (the defaults).
+    m_steps.push_back([this, side, line, profile, captureAll] {
+        m_controller.setActiveBrush(sculpt::BrushId::Move);
+        m_controller.setRadius(0.4f);
+        m_controller.setStrength(1.0f);
+        // A side ray at height y = 0.33 through z = 0.85 meets the brow's
+        // flank; pulling along +z moves the silhouette forward.
+        line(side, 0.33f, 0.85f, 0.37f, 0.95f, 60, {});
+        profile(QStringLiteral("2 Grab pull (r 0.4, s 1, 0.1 forward, 0.04 up)"));
+        captureAll(QStringLiteral("2_grab"));
+    });
+    // 3. Shift while Grab is selected: Smooth at Smooth's strength with Grab's
+    // radius, one pass along the brow.
+    m_steps.push_back([this, front, line, profile, captureAll] {
+        check(m_controller.activeBrush() == sculpt::BrushId::Move, QStringLiteral("Grab still selected for Shift-Smooth"));
+        line(front, -0.45f, 0.3f, 0.45f, 0.3f, 160, app::StrokeModifiers{.invert = false, .smooth = true});
+        check(m_controller.activeBrush() == sculpt::BrushId::Move, QStringLiteral("Grab selected again after Shift-Smooth"));
+        profile(QStringLiteral("3 Shift-Smooth from Grab (r 0.4, Smooth s 0.7, 1 pass)"));
+        captureAll(QStringLiteral("3_smooth"));
+    });
+}
+
+void SelfTest::buildClayFeelSteps()
+{
+    // World-space strokes along -Z onto the front of the unit sphere, the same
+    // paths as the Blender reference (radius 0.3, strength 0.3 for Clay).
+    struct Stroke {
+        const char* name;
+        bool invert;
+        float x0, y0, x1, y1;
+    };
+    static const Stroke kStrokes[] = {{"pass1", false, -0.4f, 0.3f, 0.4f, 0.3f},  {"pass2", false, 0.4f, 0.3f, -0.4f, 0.3f},
+                                      {"pass3", false, -0.4f, 0.3f, 0.4f, 0.3f},  {"blend", false, -0.1f, 0.15f, 0.6f, 0.15f},
+                                      {"carve", true, -0.3f, 0.3f, 0.1f, 0.3f}};
+    struct View {
+        const char* name;
+        glm::vec3 target;
+        float distance;
+        float yaw;
+        float pitch;
+    };
+    static const View kViews[] = {{"three_quarter", glm::vec3(0.1f, 0.2f, 0.9f), 1.5f, 0.65f, 0.30f},
+                                  {"side", glm::vec3(0.0f, 0.2f, 0.85f), 1.5f, 1.45f, 0.05f}};
+    const auto ray = [](float x, float y) { return geo::Ray{{x, y, 5.0f}, {0.0f, 0.0f, -1.0f}}; };
+    const auto heightAt = [this](float x, float y) {
+        const glm::vec3 r0(x, y, 5.0f);
+        const auto hit = m_controller.pick(geo::Ray{r0, {0.0f, 0.0f, -1.0f}});
+        return hit ? glm::length(hit->position) - 1.0f : 0.0f;
+    };
+
+    m_steps.push_back([this] {
+        note(QStringLiteral("%1 triangles").arg(m_controller.mesh().triangleCount()));
+        m_window.viewport().setShading(render::ShadingMode::MatCapClay);
+    });
+    for (const sculpt::BrushId brush : {sculpt::BrushId::Clay, sculpt::BrushId::Draw}) {
+        const QString brushName = brush == sculpt::BrushId::Clay ? QStringLiteral("clay") : QStringLiteral("draw");
+        for (const Stroke& s : kStrokes) {
+            m_steps.push_back([this, brush, brushName, s, ray, heightAt] {
+                m_controller.setActiveBrush(brush);
+                m_controller.setRadius(0.3f);
+                m_controller.setStrength(brush == sculpt::BrushId::Clay ? 0.3f : 0.5f);
+                m_controller.setInvert(s.invert);
+                check(m_controller.beginStroke(ray(s.x0, s.y0)), QStringLiteral("stroke starts on the mesh"));
+                const int updates = 160;
+                for (int i = 1; i <= updates; ++i) {
+                    const float t = static_cast<float>(i) / static_cast<float>(updates);
+                    m_controller.updateStroke(ray(s.x0 + (s.x1 - s.x0) * t, s.y0 + (s.y1 - s.y0) * t));
+                }
+                m_controller.endStroke();
+                m_controller.waitUntilIdle();
+                m_controller.setInvert(false);
+                // Cross-section through the brow at x = 0 and x = -0.2 (heights x1000).
+                QString profile;
+                for (const float x : {0.0f, -0.2f}) {
+                    profile += QStringLiteral(" x=%1:").arg(static_cast<double>(x));
+                    for (float y = 0.0f; y <= 0.601f; y += 0.05f) {
+                        profile += QStringLiteral(" %1").arg(static_cast<int>(std::lround(heightAt(x, y) * 1000.0f)));
+                    }
+                }
+                note(QStringLiteral("%1 %2: y 0..0.6 by 0.05%3").arg(brushName, QString::fromLatin1(s.name), profile));
+            });
+            for (const View& view : kViews) {
+                m_steps.push_back([this, brushName, s, view] {
+                    render::OrbitCamera camera;
+                    camera.set(view.target, view.distance, view.yaw, view.pitch);
+                    m_window.viewport().camera() = camera;
+                    capture(QStringLiteral("cf_%1_%2_%3.png").arg(brushName, QString::fromLatin1(s.name), QString::fromLatin1(view.name)));
+                });
+            }
+        }
+        m_steps.push_back([this] {
+            while (m_controller.canUndo()) {
+                m_controller.undo();
+            }
+            m_controller.waitUntilIdle();
+        });
+    }
+}
+
+void SelfTest::buildMatCapSteps()
+{
+    // World-space strokes (rays along -Z through the front of the unit sphere).
+    const auto ray = [](float x, float y) { return geo::Ray{{x, y, 5.0f}, {0.0f, 0.0f, -1.0f}}; };
+    const auto run = [this, ray](sculpt::BrushId brush, float radius, float strength, bool invert, float x0, float y0, float x1,
+                                 float y1, int samples) {
+        m_controller.setActiveBrush(brush);
+        m_controller.setRadius(radius);
+        m_controller.setStrength(strength);
+        m_controller.setInvert(invert);
+        check(m_controller.beginStroke(ray(x0, y0)), QStringLiteral("stroke starts on the mesh"));
+        for (int i = 1; i <= samples; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(samples);
+            m_controller.updateStroke(ray(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t));
+        }
+        m_controller.endStroke();
+        m_controller.waitUntilIdle();
+        m_controller.setInvert(false);
+    };
+    struct View {
+        const char* name;
+        glm::vec3 target;
+        float distance;
+        float yaw;
+        float pitch;
+    };
+    static const View kViews[] = {{"front", glm::vec3(0.0f, -0.02f, 1.05f), 1.0f, 0.0f, 0.18f},
+                                  {"three_quarter", glm::vec3(0.0f, 0.0f, 0.95f), 1.35f, 0.75f, 0.35f},
+                                  {"low_side", glm::vec3(0.0f, 0.0f, 0.9f), 1.6f, 1.25f, 0.05f}};
+    struct Mode {
+        const char* name;
+        render::ShadingMode mode;
+    };
+    static const Mode kModes[] = {{"lit", render::ShadingMode::Lit},
+                                  {"clay", render::ShadingMode::MatCapClay},
+                                  {"satin", render::ShadingMode::MatCapSatin}};
+
+    m_steps.push_back([this, run] {
+        note(QStringLiteral("%1 triangles").arg(m_controller.mesh().triangleCount()));
+        // A broad ridge with small bumps on its crest, the +X half smoothed,
+        // and a carved dent below it.
+        run(sculpt::BrushId::Draw, 0.3f, 0.5f, false, -0.55f, 0.0f, 0.55f, 0.0f, 60);
+        for (const float x : {-0.45f, -0.3f, -0.15f, 0.0f, 0.15f, 0.3f, 0.45f}) {
+            for (int i = 0; i < 3; ++i) {
+                run(sculpt::BrushId::Draw, 0.08f, 0.5f, false, x, 0.0f, x, 0.0f, 0);
+            }
+        }
+        for (int pass = 0; pass < 3; ++pass) {
+            const bool back = pass % 2 == 1;
+            run(sculpt::BrushId::Smooth, 0.3f, 0.5f, false, back ? 0.62f : 0.12f, 0.0f, back ? 0.12f : 0.62f, 0.0f, 40);
+        }
+        for (int i = 0; i < 2; ++i) {
+            run(sculpt::BrushId::Draw, 0.15f, 0.5f, true, -0.3f, -0.42f, 0.1f, -0.42f, 30);
+        }
+        note(QStringLiteral("sculpted: %1 strokes; mesh hash %2")
+                 .arg(m_controller.undoCount())
+                 .arg(meshHash(), 16, 16, QLatin1Char('0')));
+    });
+    for (const View& view : kViews) {
+        m_steps.push_back([this, view] {
+            ViewportWindow& viewport = m_window.viewport();
+            const render::ShadingMode original = viewport.shading();
+            render::OrbitCamera camera;
+            camera.set(view.target, view.distance, view.yaw, view.pitch);
+            viewport.camera() = camera;
+            for (const Mode& mode : kModes) {
+                viewport.setShading(mode.mode);
+                capture(QStringLiteral("mc_%1_%2.png").arg(QString::fromLatin1(view.name), QString::fromLatin1(mode.name)));
+            }
+            viewport.setShading(original);
+        });
+    }
+}
+
+void SelfTest::buildSymmetrySteps()
+{
+    // Exact mirror partners on the pristine sphere (symmetric across the
+    // coordinate planes through its centre, the symmetry centre).
+    auto pristine = std::make_shared<std::vector<glm::vec3>>();
+    auto partners = std::make_shared<std::array<std::vector<u32>, 4>>();
+    const auto mirrorError = [this, partners](const std::vector<glm::vec3>& current) {
+        const sculpt::Symmetry& symmetry = m_controller.symmetry();
+        float worst = 0.0f;
+        for (u32 mask = 1; mask < 4; ++mask) {
+            for (u32 v = 0; v < current.size(); ++v) {
+                const glm::vec3 d = glm::abs(current[(*partners)[mask][v]] - symmetry.mirrorPoint(current[v], mask));
+                worst = std::max({worst, d.x, d.y, d.z});
+            }
+        }
+        return worst;
+    };
+
+    m_steps.push_back([this, pristine, partners] {
+        *pristine = positions();
+        const sculpt::Symmetry& symmetry = m_controller.symmetry();
+        note(QStringLiteral("%1 triangles, symmetry centre (%2, %3, %4)")
+                 .arg(m_controller.mesh().triangleCount())
+                 .arg(static_cast<double>(symmetry.center.x))
+                 .arg(static_cast<double>(symmetry.center.y))
+                 .arg(static_cast<double>(symmetry.center.z)));
+        std::map<std::tuple<float, float, float>, u32> byPosition;
+        for (u32 v = 0; v < pristine->size(); ++v) {
+            const glm::vec3& p = (*pristine)[v];
+            byPosition.emplace(std::tuple(p.x, p.y, p.z), v);
+        }
+        u32 missing = 0;
+        for (u32 mask = 1; mask < 4; ++mask) {
+            (*partners)[mask].assign(pristine->size(), 0);
+            for (u32 v = 0; v < pristine->size(); ++v) {
+                const glm::vec3 m = symmetry.mirrorPoint((*pristine)[v], mask);
+                const auto it = byPosition.find(std::tuple(m.x, m.y, m.z));
+                missing += it == byPosition.end() ? 1u : 0u;
+                (*partners)[mask][v] = it == byPosition.end() ? v : it->second;
+            }
+        }
+        check(missing == 0, QStringLiteral("every vertex has an exact X, Y and XY mirror partner (%1 missing)").arg(missing));
+
+        // Front view: +X to the right, +Y up, the +Z pole facing the camera.
+        ViewportWindow& viewport = m_window.viewport();
+        render::OrbitCamera camera;
+        camera.set(glm::vec3(0.0f), 3.2f, 0.0f, 0.0f);
+        viewport.camera() = camera;
+        m_controller.setActiveBrush(sculpt::BrushId::Draw);
+        m_controller.setRadius(0.15f);
+        m_window.selectBrush(sculpt::BrushId::Draw);
+
+        // Cursor preview: hovering the same point with X+Y on adds three rings.
+        m_window.setSymmetryAxes(0);
+        viewport.pointerMove(viewportPoint(0.58, 0.40));
+        settle();
+        const QImage plain = viewport.grab();
+        m_window.setSymmetryAxes(sculpt::Symmetry::kX | sculpt::Symmetry::kY);
+        viewport.pointerMove(viewportPoint(0.58, 0.40));
+        settle();
+        const QImage mirrored = viewport.grab();
+        mirrored.save(QDir(m_outputDirectory).filePath(QStringLiteral("sym_01_cursor_preview.png")));
+        const double difference = imageDifference(plain, mirrored);
+        note(QStringLiteral("cursor preview: %1 of the pixels change when X+Y symmetry is turned on").arg(difference, 0, 'g', 3));
+        check(difference > 0.0005, QStringLiteral("mirrored brush cursors are drawn"));
+        check(m_controller.symmetryAxes() == (sculpt::Symmetry::kX | sculpt::Symmetry::kY),
+              QStringLiteral("toolbar symmetry reaches the controller"));
+    });
+
+    struct BrushStroke {
+        sculpt::BrushId brush;
+        const char* name;
+        bool symmetricResult; // Smooth's grid is not mirror-equivariant
+    };
+    static const BrushStroke kStrokes[] = {{sculpt::BrushId::Clay, "clay", true},
+                                           {sculpt::BrushId::Draw, "draw", true},
+                                           {sculpt::BrushId::Move, "move", true},
+                                           {sculpt::BrushId::Smooth, "smooth", false}};
+    for (const BrushStroke& entry : kStrokes) {
+        m_steps.push_back([this, entry, pristine, mirrorError] {
+            m_window.selectBrush(entry.brush);
+            m_controller.setRadius(0.15f);
+            const std::size_t undoBefore = m_controller.undoCount();
+            const std::vector<glm::vec3> before = positions();
+            stroke(viewportPoint(0.56, 0.42), viewportPoint(0.64, 0.36), 16);
+            const std::vector<glm::vec3> after = positions();
+            const QString name = QString::fromLatin1(entry.name);
+            check(m_controller.undoCount() == undoBefore + 1, QStringLiteral("%1: one undo step per symmetric stroke").arg(name));
+            const glm::vec3 center = m_controller.strokeCenter();
+            check(center.x > 0.02f && center.y > 0.02f,
+                  QStringLiteral("%1: the stroke is on the +X +Y quadrant (%2, %3)")
+                      .arg(name).arg(static_cast<double>(center.x)).arg(static_cast<double>(center.y)));
+            std::array<u32, 4> moved{};
+            for (std::size_t v = 0; v < after.size(); ++v) {
+                if (after[v] != before[v]) {
+                    ++moved[((*pristine)[v].x < 0.0f ? 1 : 0) + ((*pristine)[v].y < 0.0f ? 2 : 0)];
+                }
+            }
+            check(moved[0] > 0 && moved[1] > 0 && moved[2] > 0 && moved[3] > 0,
+                  QStringLiteral("%1: all four quadrants edited (%2, %3, %4, %5 vertices)")
+                      .arg(name).arg(moved[0]).arg(moved[1]).arg(moved[2]).arg(moved[3]));
+            if (entry.symmetricResult) {
+                const float error = mirrorError(after);
+                check(error < 1e-4f, QStringLiteral("%1: mesh mirror-symmetric (worst %2)").arg(name).arg(static_cast<double>(error)));
+            }
+            capture(QStringLiteral("sym_02_after_%1.png").arg(name));
+        });
+    }
+
+    m_steps.push_back([this, pristine] {
+        // On the X plane: the X mirror coincides with the stroke and is applied
+        // once; with symmetry off the same stroke must give the same mesh.
+        ViewportWindow& viewport = m_window.viewport();
+        while (m_controller.undoCount() > 0) {
+            m_window.undo();
+            m_controller.waitUntilIdle();
+        }
+        check(positions() == *pristine, QStringLiteral("undo of every symmetric stroke restores the sphere exactly"));
+        m_window.selectBrush(sculpt::BrushId::Draw);
+        m_controller.setRadius(0.15f);
+        m_window.setSymmetryAxes(sculpt::Symmetry::kX);
+        const QPointF top = viewportPoint(0.5, 0.40);
+        const QPointF bottom = viewportPoint(0.5, 0.60);
+        // Screen centre column: ray x is 0 only if the camera is exactly centred.
+        stroke(top, bottom, 12);
+        const std::vector<glm::vec3> symmetric = positions();
+        m_window.undo();
+        m_controller.waitUntilIdle();
+        m_window.setSymmetryAxes(0);
+        stroke(top, bottom, 12);
+        const std::vector<glm::vec3> plain = positions();
+        float worst = 0.0f;
+        for (std::size_t v = 0; v < plain.size(); ++v) {
+            const glm::vec3 d = glm::abs(plain[v] - symmetric[v]);
+            worst = std::max({worst, d.x, d.y, d.z});
+        }
+        note(QStringLiteral("stroke along the X plane: largest difference to the plain stroke %1").arg(static_cast<double>(worst)));
+        check(worst < 1e-5f, QStringLiteral("a stroke on the symmetry plane is not applied twice"));
+        m_window.undo();
+        m_controller.waitUntilIdle();
+        viewport.pointerMove(viewportPoint(0.005, 0.005));
+        check(positions() == *pristine, QStringLiteral("sphere restored at the end"));
+    });
+}
+
 void SelfTest::buildStartupSteps()
 {
     m_steps.push_back([this] {
@@ -1574,7 +2097,7 @@ void SelfTest::buildMoveSteps()
 void SelfTest::runLiveMove(float radius, const QPointF& from, const QPointF& to, int samples, const QString& label,
                            std::shared_ptr<std::vector<u64>> hashes)
 {
-    constexpr int kSampleIntervalMs = 2;
+    static constexpr int kSampleIntervalMs = 2;
     holdSteps();
     m_window.selectBrush(sculpt::BrushId::Move);
     m_controller.setRadius(radius);
@@ -1590,12 +2113,19 @@ void SelfTest::runLiveMove(float radius, const QPointF& from, const QPointF& to,
     viewport.setFrameSampling(true);
     m_liveSample = 0;
     viewport.pointerPress(pointAt(0), Qt::LeftButton, {});
+    // As in runLiveStroke: each tick sends every input due by then, so the
+    // inputs really arrive at 500 per second (Windows timers fire every 10-16 ms).
+    auto clock = std::make_shared<QElapsedTimer>();
+    clock->start();
     auto* timer = new QTimer(this);
     timer->setTimerType(Qt::PreciseTimer);
-    connect(timer, &QTimer::timeout, this, [this, timer, pointAt, samples, label, hashes, hashBefore, undoBefore] {
+    connect(timer, &QTimer::timeout, this, [this, timer, clock, pointAt, samples, label, hashes, hashBefore, undoBefore] {
         ViewportWindow& view = m_window.viewport();
-        if (++m_liveSample <= samples) {
-            view.pointerMove(pointAt(m_liveSample));
+        if (m_liveSample < samples) {
+            const int due = std::clamp(static_cast<int>(clock->elapsed() / kSampleIntervalMs), m_liveSample + 1, samples);
+            while (m_liveSample < due) {
+                view.pointerMove(pointAt(++m_liveSample));
+            }
             return;
         }
         timer->stop();
@@ -2255,7 +2785,9 @@ void SelfTest::buildPressureSteps()
               QStringLiteral("GPU allocation stays within the budget"));
         checkVisibleChunksDrawn(QStringLiteral("full view"));
     });
-    m_steps.push_back([this] { runLoadedMeasurement(QStringLiteral("full view")); });
+    if (m_measurePerformance) {
+        m_steps.push_back([this] { runLoadedMeasurement(QStringLiteral("full view")); });
+    }
 
     m_steps.push_back([this] {
         ViewportWindow& viewport = m_window.viewport();
@@ -2269,14 +2801,19 @@ void SelfTest::buildPressureSteps()
                                                                        static_cast<float>(viewport.height())));
         check(hit.has_value(), QStringLiteral("picking works whatever is resident on the GPU"));
     });
-    m_steps.push_back([this] { runLoadedMeasurement(QStringLiteral("zoomed view")); });
+    if (m_measurePerformance) {
+        m_steps.push_back([this] { runLoadedMeasurement(QStringLiteral("zoomed view")); });
+    }
 
     m_steps.push_back([this] { runCameraMotion(); });
 
     m_steps.push_back([this, afterMotion, coarseBefore] {
         ViewportWindow& viewport = m_window.viewport();
-        // The stroke that follows uses a small brush; set it now so the cursor
-        // in this capture matches the one in p05 (after undo).
+        // The stroke that follows uses a small Draw brush; set it now so the
+        // cursor in this capture matches the one in p05 (after undo). Each
+        // brush keeps its own radius, so select Draw (as runLiveStroke does)
+        // before setting it.
+        m_window.selectBrush(sculpt::BrushId::Draw);
         m_controller.setRadius(0.04f);
         viewport.refresh();
         *afterMotion = capture(QStringLiteral("p03_after_motion.png"));
@@ -2359,6 +2896,23 @@ void SelfTest::finish()
                         .arg(m_controller.mesh().vertexPageCount())
                         .arg(m_controller.mesh().layout().vertexPageCapacity())
                         .arg(m_controller.chunkCount()));
+    if (m_realInputBlocker != nullptr) {
+        m_report.append(QStringLiteral("window-system input events ignored during the run: %1")
+                            .arg(static_cast<RealInputBlocker*>(m_realInputBlocker)->swallowed));
+    }
+    if (m_runClock.isValid()) {
+        // Slowest steps first (1-based, in script order), to see where a run spends its time.
+        std::vector<std::pair<std::size_t, qint64>> slowest = m_stepTimesMs;
+        std::sort(slowest.begin(), slowest.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        slowest.resize(std::min<std::size_t>(slowest.size(), 5));
+        QStringList parts;
+        for (const auto& [step, ms] : slowest) {
+            parts.append(QStringLiteral("step %1 %2 s").arg(step).arg(static_cast<double>(ms) / 1000.0, 0, 'f', 1));
+        }
+        m_report.append(QStringLiteral("time: %1 s for %2 steps; slowest: %3")
+                            .arg(static_cast<double>(m_runClock.elapsed()) / 1000.0, 0, 'f', 1)
+                            .arg(m_steps.size()).arg(parts.join(QStringLiteral(", "))));
+    }
     m_report.append(m_failures == 0 ? QStringLiteral("RESULT: PASS") : QStringLiteral("RESULT: FAIL (%1 check(s))").arg(m_failures));
 
     QFile file(QDir(m_outputDirectory).filePath(QStringLiteral("report.txt")));

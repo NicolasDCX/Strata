@@ -1,4 +1,4 @@
-se_add_test(se_sculpt_tests
+se_add_test(se_sculpt_tests sculpt
     AppControllerTests.cpp
     BrushTests.cpp
     CompactAdjacencySculptTests.cpp
@@ -17,5 +17,7 @@ se_add_test(se_sculpt_tests
     PrepareCommitTests.cpp
     ParallelTests.cpp
     StrokeTests.cpp
+    SymmetryParallelTests.cpp
+    SymmetryTests.cpp
     UndoTests.cpp)
 target_link_libraries(se_sculpt_tests PRIVATE se_application)

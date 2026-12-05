@@ -10,9 +10,11 @@ namespace se::render {
 
 namespace {
 
-constexpr glm::vec3 kWorldUp(0.0f, 1.0f, 0.0f);
 constexpr float kOrbitRadiansPerPixel = 0.008f;
-constexpr float kMaxPitch = 1.5533f; // 89 degrees: keeps the view matrix well defined
+constexpr float kHalfPi = 1.57079632679f;
+// Straight up or down is allowed: the view basis comes from yaw, not from a
+// fixed world up (see right()), so it never degenerates or flips.
+constexpr float kMaxPitch = kHalfPi;
 constexpr float kZoomFactorPerStep = 0.88f;
 constexpr float kMinDistance = 0.05f;
 constexpr float kMaxDistance = 500.0f;
@@ -31,17 +33,45 @@ void OrbitCamera::pan(float deltaX, float deltaY, float viewportHeight) noexcept
     if (viewportHeight <= 0.0f) {
         return;
     }
-    const glm::vec3 forward = glm::normalize(m_target - eye());
-    const glm::vec3 right = glm::normalize(glm::cross(forward, kWorldUp));
-    const glm::vec3 up = glm::cross(right, forward);
     // World units covered by one pixel at the target's depth.
     const float worldPerPixel = 2.0f * m_distance * std::tan(m_fovY * 0.5f) / viewportHeight;
-    m_target += (-right * deltaX + up * deltaY) * worldPerPixel;
+    m_target += (-right() * deltaX + up() * deltaY) * worldPerPixel;
 }
 
 void OrbitCamera::zoom(float steps) noexcept
 {
     m_distance = std::clamp(m_distance * std::pow(kZoomFactorPerStep, steps), kMinDistance, kMaxDistance);
+}
+
+void OrbitCamera::snapTo(AxisView view) noexcept
+{
+    constexpr float kPi = 3.14159265359f;
+    switch (view) {
+    case AxisView::Front:
+        m_yaw = 0.0f;
+        m_pitch = 0.0f;
+        break;
+    case AxisView::Back:
+        m_yaw = kPi;
+        m_pitch = 0.0f;
+        break;
+    case AxisView::Right:
+        m_yaw = kHalfPi;
+        m_pitch = 0.0f;
+        break;
+    case AxisView::Left:
+        m_yaw = -kHalfPi;
+        m_pitch = 0.0f;
+        break;
+    case AxisView::Top:
+        m_yaw = 0.0f;
+        m_pitch = kMaxPitch;
+        break;
+    case AxisView::Bottom:
+        m_yaw = 0.0f;
+        m_pitch = -kMaxPitch;
+        break;
+    }
 }
 
 void OrbitCamera::frame(const geo::Aabb& bounds) noexcept
@@ -63,9 +93,28 @@ glm::vec3 OrbitCamera::eye() const noexcept
     return m_target + offset * m_distance;
 }
 
+glm::vec3 OrbitCamera::forward() const noexcept
+{
+    // Minus the eye offset direction.
+    const float cosPitch = std::cos(m_pitch);
+    return -glm::vec3(cosPitch * std::sin(m_yaw), std::sin(m_pitch), cosPitch * std::cos(m_yaw));
+}
+
+glm::vec3 OrbitCamera::right() const noexcept
+{
+    // Horizontal and independent of pitch: equal to normalize(cross(forward, +Y))
+    // whenever that is defined, and still defined at pitch = +-90 degrees.
+    return glm::vec3(std::cos(m_yaw), 0.0f, -std::sin(m_yaw));
+}
+
+glm::vec3 OrbitCamera::up() const noexcept
+{
+    return glm::cross(right(), forward());
+}
+
 glm::mat4 OrbitCamera::view() const noexcept
 {
-    return glm::lookAt(eye(), m_target, kWorldUp);
+    return glm::lookAt(eye(), m_target, up());
 }
 
 glm::mat4 OrbitCamera::projection(float aspect) const noexcept
@@ -82,9 +131,9 @@ glm::mat4 OrbitCamera::projection(float aspect) const noexcept
 geo::Ray OrbitCamera::screenRay(float x, float y, float viewportWidth, float viewportHeight) const noexcept
 {
     const glm::vec3 origin = eye();
-    const glm::vec3 forward = glm::normalize(m_target - origin);
-    const glm::vec3 right = glm::normalize(glm::cross(forward, kWorldUp));
-    const glm::vec3 up = glm::cross(right, forward);
+    const glm::vec3 forward = this->forward();
+    const glm::vec3 right = this->right();
+    const glm::vec3 up = this->up();
 
     const float width = std::max(viewportWidth, 1.0f);
     const float height = std::max(viewportHeight, 1.0f);

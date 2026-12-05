@@ -12,6 +12,7 @@
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
+#include <glm/packing.hpp>
 
 #include <algorithm>
 #include <array>
@@ -331,9 +332,15 @@ void SceneRenderer::startNextFrame()
     constants.eyePosition = glm::vec4(camera.eye(), 1.0f);
     const BrushCursor& cursor = m_scene->cursor;
     constants.brushSphere = glm::vec4(cursor.center, cursor.visible ? cursor.radius : 0.0f);
-    constants.brushColor = cursor.color;
+    // The colour is packed to 8 bits per channel to leave room for the
+    // symmetry centre (the block is at the 128-byte push constant minimum).
+    constants.brushColor = glm::vec4(glm::uintBitsToFloat(glm::packUnorm4x8(glm::clamp(cursor.color, 0.0f, 1.0f))),
+                                     cursor.symmetryCenter);
     const glm::vec3 light = m_scene->settings.inspectionLight;
-    constants.params = glm::uvec4(m_chunkMap.gpuPageShift(), glm::floatBitsToUint(light.x), glm::floatBitsToUint(light.y),
+    // x: page shift in bits 0-7, shading mode in bits 8-15, cursor symmetry axes in bits 16-18.
+    const u32 pageShiftAndShading = m_chunkMap.gpuPageShift() | (static_cast<u32>(m_scene->settings.shading) << 8) |
+                                    ((cursor.symmetryAxes & 7u) << 16);
+    constants.params = glm::uvec4(pageShiftAndShading, glm::floatBitsToUint(light.x), glm::floatBitsToUint(light.y),
                                   glm::floatBitsToUint(light.z));
 
     // 1. Everything that reads the mesh happens under one lock: taking the

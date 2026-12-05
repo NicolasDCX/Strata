@@ -7,6 +7,7 @@
 #include <glm/geometric.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -80,7 +81,8 @@ std::size_t StrokeProcessor::parallelGatherScratchBytes() const noexcept
     return bytes;
 }
 
-bool StrokeProcessor::begin(const Brush& brush, const BrushSettings& settings, const geo::Ray& ray)
+bool StrokeProcessor::begin(const Brush& brush, const BrushSettings& settings, const geo::Ray& ray,
+                            const Symmetry& symmetry)
 {
     SE_ASSERT(!active());
     SE_ASSERT(settings.radius > 0.0f);
@@ -94,9 +96,15 @@ bool StrokeProcessor::begin(const Brush& brush, const BrushSettings& settings, c
     m_settings = settings;
     m_delta = StrokeDelta{};
     m_stats = StrokeStats{};
+    m_symmetry = symmetry;
+    m_symmetry.axes &= Symmetry::kAll;
+    m_mirroredGrabs.clear();
     nextGeneration(m_strokeGeneration, m_recordStamp);
 
-    if (brush.mode() == StrokeMode::Grab) {
+    if (brush.mode() == StrokeMode::Grab && m_symmetry.enabled()) {
+        beginSymmetricGrab(*hit);
+        m_grabPlaneNormal = -ray.direction;
+    } else if (brush.mode() == StrokeMode::Grab) {
         gather(hit->position, m_settings.radius);
         recordForUndo();
         const auto positions = m_mesh.positions();
@@ -110,7 +118,7 @@ bool StrokeProcessor::begin(const Brush& brush, const BrushSettings& settings, c
         m_grabSurfaceNormal = averageNormal(hit->normal);
         m_lastCenter = hit->position;
     } else {
-        applyDab(*hit);
+        applySymmetricDabs(*hit);
         m_lastRay = ray;
         m_lastHitPosition = hit->position;
         m_hasLastHit = true;
@@ -136,7 +144,7 @@ void StrokeProcessor::update(const geo::Ray& ray)
         return;
     }
     if (!m_hasLastHit) {
-        applyDab(*hit);
+        applySymmetricDabs(*hit);
         m_lastRay = ray;
         m_lastHitPosition = hit->position;
         m_hasLastHit = true;
@@ -146,7 +154,7 @@ void StrokeProcessor::update(const geo::Ray& ray)
 
     // Consistent sampling: emit one dab every `spacing` world units travelled
     // over the surface, independent of how often pointer events arrive.
-    const float spacing = std::max(m_settings.radius * kDabSpacing, 1e-6f);
+    const float spacing = std::max(m_settings.radius * m_brush->dabSpacing(), 1e-6f);
     const float segmentLength = glm::distance(hit->position, m_lastHitPosition);
     if (segmentLength > 0.0f) {
         const float travelled = m_distanceSinceDab + segmentLength;
@@ -159,7 +167,7 @@ void StrokeProcessor::update(const geo::Ray& ray)
             sample.origin = glm::mix(m_lastRay.origin, ray.origin, along);
             sample.direction = glm::normalize(glm::mix(m_lastRay.direction, ray.direction, along));
             if (const std::optional<geo::RayHit> sampleHit = m_bvh.raycast(m_mesh, sample)) {
-                applyDab(*sampleHit);
+                applySymmetricDabs(*sampleHit);
             }
         }
         m_distanceSinceDab = travelled - static_cast<float>(dabs) * spacing;
@@ -178,6 +186,7 @@ std::optional<StrokeDelta> StrokeProcessor::end()
     }
     m_brush = nullptr;
     m_hasLastHit = false;
+    m_mirroredGrabs.clear();
 
     if (m_delta.empty()) {
         return std::nullopt;
@@ -507,13 +516,85 @@ glm::vec3 StrokeProcessor::averageNormal(const glm::vec3& fallback) const noexce
     return lengthSquared > 1e-12f ? sum / std::sqrt(lengthSquared) : fallback;
 }
 
-void StrokeProcessor::applyDab(const geo::RayHit& hit)
+namespace {
+
+/// Fills `centers` and `masks` with the mirror combinations of `symmetry` whose
+/// centre does not merge with an earlier one (kSymmetryMergeFraction).
+std::size_t distinctMirrors(const Symmetry& symmetry, const glm::vec3& center, float radius,
+                            std::array<glm::vec3, 8>& centers, std::array<u32, 8>& masks)
 {
+    std::array<u32, 8> combinations{};
+    const std::size_t count = symmetry.combinations(combinations);
+    const float merge = kSymmetryMergeFraction * radius;
+    const float mergeSquared = merge * merge;
+    std::size_t distinct = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const glm::vec3 mirrored = symmetry.mirrorPoint(center, combinations[i]);
+        bool merged = false;
+        for (std::size_t j = 0; j < distinct && !merged; ++j) {
+            const glm::vec3 offset = mirrored - centers[j];
+            merged = glm::dot(offset, offset) <= mergeSquared;
+        }
+        if (!merged) {
+            centers[distinct] = mirrored;
+            masks[distinct] = combinations[i];
+            ++distinct;
+        }
+    }
+    return distinct;
+}
+
+} // namespace
+
+void StrokeProcessor::applySymmetricDabs(const geo::RayHit& hit)
+{
+    if (!m_symmetry.enabled()) {
+        m_lastCenter = hit.position;
+        applyDab(hit.position, hit.normal);
+        return;
+    }
+    std::array<glm::vec3, 8> centers{};
+    std::array<u32, 8> masks{};
+    const std::size_t count = distinctMirrors(m_symmetry, hit.position, m_settings.radius, centers, masks);
+    for (std::size_t i = 0; i < count; ++i) {
+        // The cursor follows the pointer's own dab, published with every commit.
+        m_lastCenter = hit.position;
+        applyDab(centers[i], Symmetry::mirrorVector(hit.normal, masks[i]));
+    }
+}
+
+void StrokeProcessor::beginSymmetricGrab(const geo::RayHit& hit)
+{
+    std::array<glm::vec3, 8> centers{};
+    std::array<u32, 8> masks{};
+    const std::size_t count = distinctMirrors(m_symmetry, hit.position, m_settings.radius, centers, masks);
+    m_mirroredGrabs.resize(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        MirroredGrab& grab = m_mirroredGrabs[i];
+        grab.mask = masks[i];
+        gather(centers[i], m_settings.radius);
+        grab.vertices.assign(m_vertices.begin(), m_vertices.end());
+        grab.weights.assign(m_weights.begin(), m_weights.end());
+        if (i == 0) {
+            m_grabSurfaceNormal = averageNormal(hit.normal);
+        }
+        // The undo record takes each vertex once, at its first grab: it is the
+        // union of the grabs, with the positions they all start from.
+        recordForUndo();
+    }
+    m_vertices.assign(m_delta.vertices.begin(), m_delta.vertices.end());
+    m_grabOriginals.assign(m_delta.before.begin(), m_delta.before.end());
+    m_weights.assign(m_vertices.size(), 1.0f); // unused: each grab has its own
+    m_grabOrigin = hit.position;
     m_lastCenter = hit.position;
+}
+
+void StrokeProcessor::applyDab(const glm::vec3& center, const glm::vec3& fallbackNormal)
+{
     m_dabTimer.reset();
     m_regionReady = false;
     core::Stopwatch timer;
-    gather(hit.position, m_settings.radius);
+    gather(center, m_settings.radius);
     if (m_vertices.empty()) {
         return;
     }
@@ -523,7 +604,7 @@ void StrokeProcessor::applyDab(const geo::RayHit& hit)
     glm::vec3 normal;
     const auto normalStep = [&] {
         const core::Stopwatch normalTimer;
-        normal = averageNormal(hit.normal);
+        normal = averageNormal(fallbackNormal);
         m_stats.gather.normalMs += normalTimer.elapsedMs();
     };
     const double stagedBefore = m_stats.stageMs;
@@ -559,7 +640,7 @@ void StrokeProcessor::applyDab(const geo::RayHit& hit)
         .positions = stagedPositions(),
         .vertices = m_vertices,
         .weights = m_weights,
-        .center = hit.position,
+        .center = center,
         .normal = normal,
         .radius = m_settings.radius,
         .strength = m_settings.strength,
@@ -613,6 +694,46 @@ void StrokeProcessor::applyGrab(const geo::Ray& ray)
     const glm::vec3 delta = ray.at(*t) - m_grabOrigin;
     m_lastCenter = m_grabOrigin + delta * m_settings.strength;
     stagePages();
+
+    if (!m_mirroredGrabs.empty()) {
+        // Start from the captured positions, then let each grab add its
+        // mirrored drag on top of what the earlier grabs left: one grab at a
+        // time, so a vertex held by several sums their offsets, in a fixed order.
+        const geo::PagedArrayView<glm::vec3> staged = stagedPositions();
+        core::parallelFor(m_jobs, m_vertices.size(), kBrushParallelGrain, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t i = begin; i < end; ++i) {
+                staged[m_vertices[i]] = m_grabOriginals[i];
+            }
+        });
+        const core::Stopwatch timer;
+        for (const MirroredGrab& grab : m_mirroredGrabs) {
+            m_grabBase.resize(grab.vertices.size());
+            core::parallelFor(m_jobs, grab.vertices.size(), kBrushParallelGrain, [&](std::size_t begin, std::size_t end) {
+                for (std::size_t i = begin; i < end; ++i) {
+                    m_grabBase[i] = staged[grab.vertices[i]];
+                }
+            });
+            const DabContext ctx{
+                .mesh = m_mesh,
+                .positions = staged,
+                .vertices = grab.vertices,
+                .weights = grab.weights,
+                .center = m_symmetry.mirrorPoint(m_grabOrigin, grab.mask),
+                .normal = Symmetry::mirrorVector(m_grabSurfaceNormal, grab.mask),
+                .radius = m_settings.radius,
+                .strength = m_settings.strength,
+                .direction = m_settings.invert ? -1.0f : 1.0f,
+                .dragDelta = Symmetry::mirrorVector(delta, grab.mask),
+                .originalPositions = m_grabBase,
+                .scratch = m_scratch,
+                .jobs = m_jobs,
+            };
+            m_brush->apply(ctx);
+        }
+        m_stats.brushMs += timer.elapsedMs();
+        finishEdit();
+        return;
+    }
 
     const DabContext ctx{
         .mesh = m_mesh,

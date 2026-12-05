@@ -15,7 +15,7 @@ layout(push_constant) uniform FrameConstants {
     vec4 eyePosition;
     vec4 brushSphere;
     vec4 brushColor;
-    uvec4 params;       // x: log2 of the GPU vertex page size
+    uvec4 params;       // x: log2 of the GPU vertex page size (bits 0-7), shading mode (bits 8-15)
 } frame;
 
 // One entry per GPU vertex page: the pool slot holding it. Each frame slot has
@@ -39,7 +39,7 @@ invariant gl_Position;
 void main()
 {
     uint id = uint(gl_VertexIndex);
-    uint pageShift = frame.params.x;
+    uint pageShift = frame.params.x & 0xFFu;
     uint pageSize = 1u << pageShift;
     uint slot = pageTable.slotOf[id >> pageShift];
 

@@ -2,6 +2,8 @@ add_library(se_sculpt STATIC
     Brush.h
     BrushLibrary.cpp
     BrushLibrary.h
+    Brushes/ClayBrush.cpp
+    Brushes/ClayBrush.h
     Brushes/DrawBrush.cpp
     Brushes/DrawBrush.h
     Brushes/MoveBrush.cpp
@@ -15,6 +17,7 @@ add_library(se_sculpt STATIC
     PositionStaging.h
     StrokeProcessor.cpp
     StrokeProcessor.h
+    Symmetry.h
     UndoStack.cpp
     UndoStack.h)
 

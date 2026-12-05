@@ -17,6 +17,9 @@ SmoothBrush::Steps g_steps;
 std::atomic<bool> g_parallelBinning{true};
 std::atomic<bool> g_quadraticKernel{true};
 std::atomic<float> g_denseThreshold{SmoothBrush::kDenseVerticesPerCell};
+std::atomic<float> g_kernelFraction{SmoothBrush::kKernelFraction};
+std::atomic<float> g_kernelAmount{SmoothBrush::kKernelAmountPerStrength};
+std::atomic<float> g_sparsePasses{SmoothBrush::kSparsePassesPerCellVertex};
 
 /// Uniform grid over the brush sphere used by the dense-mode filter.
 /// Storage lives in DabScratch: vectors[cell] = sum of positions,
@@ -126,7 +129,7 @@ void binParallel(const DabContext& ctx, const KernelGrid& grid, std::size_t cell
 /// Bins the affected vertices. Returns the average number of vertices per occupied cell.
 float buildKernelGrid(const DabContext& ctx, KernelGrid& grid)
 {
-    const float cellSize = ctx.radius * SmoothBrush::kKernelFraction;
+    const float cellSize = ctx.radius * g_kernelFraction.load(std::memory_order_relaxed);
     // One cell of margin on each side so that the 3x3x3 neighbourhood of every
     // vertex inside the brush sphere exists.
     grid.origin = ctx.center - glm::vec3(ctx.radius + cellSize);
@@ -358,6 +361,13 @@ void SmoothBrush::setDenseThreshold(float verticesPerCell) noexcept
     g_denseThreshold.store(verticesPerCell, std::memory_order_relaxed);
 }
 
+void SmoothBrush::setTuning(float kernelFraction, float kernelAmountPerStrength, float sparsePassesPerCellVertex) noexcept
+{
+    g_kernelFraction.store(kernelFraction, std::memory_order_relaxed);
+    g_kernelAmount.store(kernelAmountPerStrength, std::memory_order_relaxed);
+    g_sparsePasses.store(sparsePassesPerCellVertex, std::memory_order_relaxed);
+}
+
 float SmoothBrush::denseThreshold() noexcept
 {
     return g_denseThreshold.load(std::memory_order_relaxed);
@@ -372,12 +382,15 @@ void SmoothBrush::apply(const DabContext& ctx) const
 
     ++g_steps.calls;
     KernelGrid grid;
-    if (buildKernelGrid(ctx, grid) >= g_denseThreshold.load(std::memory_order_relaxed)) {
+    const float verticesPerCell = buildKernelGrid(ctx, grid);
+    if (verticesPerCell >= g_denseThreshold.load(std::memory_order_relaxed)) {
         ++g_steps.denseCalls;
-        kernelPass(ctx, grid, std::min(1.0f, strength * 2.0f));
+        kernelPass(ctx, grid, std::min(1.0f, strength * g_kernelAmount.load(std::memory_order_relaxed)));
         laplacianPasses(ctx, strength);
     } else {
-        laplacianPasses(ctx, strength * static_cast<float>(kMaxPassesPerDab));
+        const float passesAtFullStrength =
+            std::min(g_sparsePasses.load(std::memory_order_relaxed) * verticesPerCell, static_cast<float>(kMaxPassesPerDab));
+        laplacianPasses(ctx, strength * passesAtFullStrength);
     }
 }
 

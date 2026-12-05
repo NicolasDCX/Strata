@@ -29,6 +29,9 @@ enum class StrokeMode {
     Grab,
 };
 
+/// Default distance between two dabs as a fraction of the brush radius.
+inline constexpr float kDefaultDabSpacing = 0.25f;
+
 /// Elements per parallel chunk in brush loops. Dabs touching fewer vertices
 /// than this run on the calling thread, where threading would only add overhead
 /// (measured: waking helpers for a dab of ~2,000 vertices made it slower).
@@ -94,6 +97,8 @@ public:
 
     [[nodiscard]] virtual std::string_view name() const noexcept = 0;
     [[nodiscard]] virtual StrokeMode mode() const noexcept = 0;
+    /// Dabs mode: distance between two dabs as a fraction of the radius.
+    [[nodiscard]] virtual float dabSpacing() const noexcept { return kDefaultDabSpacing; }
 
     /// Deforms `ctx.positions` for the vertices listed in `ctx.vertices`.
     /// Must not touch any other vertex and must not modify topology.

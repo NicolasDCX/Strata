@@ -12,6 +12,7 @@ enum class BrushId : u32 {
     Draw = 0,
     Smooth = 1,
     Move = 2,
+    Clay = 3,
 };
 
 /// Owns the brush instances and their per-brush settings (each brush remembers
@@ -21,7 +22,7 @@ enum class BrushId : u32 {
 /// their id; nothing else in the engine needs to know the concrete type.
 class BrushLibrary {
 public:
-    /// Creates the library with the three built-in brushes.
+    /// Creates the library with the four built-in brushes.
     BrushLibrary();
 
     BrushId add(std::unique_ptr<Brush> brush, const BrushSettings& defaults);

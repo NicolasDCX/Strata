@@ -21,6 +21,8 @@ ViewportWindow::ViewportWindow(app::AppController& controller, const render::Ren
     m_scene.pendingVertexUpdates = &m_controller.pendingVertexUpdates();
     m_scene.meshCommitSeq = &m_controller.commitSequence();
     m_camera.frame(m_controller.bounds());
+    m_scene.cursor.symmetryCenter = m_controller.symmetry().center;
+    m_scene.cursor.symmetryAxes = m_controller.symmetryAxes();
 
     // Called on the sculpt thread: only hop to the GUI thread. The flag
     // collapses a burst of changes into one queued call.
@@ -69,6 +71,7 @@ QVulkanWindowRenderer* ViewportWindow::createRenderer()
 
 void ViewportWindow::refresh()
 {
+    m_scene.cursor.symmetryAxes = m_controller.symmetryAxes();
     if (m_scene.cursor.visible && !m_controller.strokeActive()) {
         m_scene.cursor.radius = m_controller.activeSettings().radius;
     }
@@ -107,6 +110,16 @@ void ViewportWindow::setFrameSampling(bool enabled)
 void ViewportWindow::frameMesh()
 {
     m_camera.frame(m_controller.bounds());
+    refresh();
+}
+
+void ViewportWindow::snapView(render::OrbitCamera::AxisView view)
+{
+    if (m_interaction != Interaction::None) {
+        return; // never turn the camera under a running stroke or drag
+    }
+    m_camera.snapTo(view);
+    updateCursor(m_lastPosition); // the model moved under the pointer
     refresh();
 }
 

@@ -13,6 +13,7 @@
 #include "Sculpt/StrokeProcessor.h"
 #include "Sculpt/UndoStack.h"
 
+#include <array>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
@@ -283,6 +284,17 @@ public:
     void setStrength(float strength);
     void setInvert(bool invert);
 
+    /// Sculpting symmetry: mirror every stroke across the chosen axis planes
+    /// (sculpt::Symmetry::kX | kY | kZ, all combinations) through the centre of
+    /// the model's bounds at load time. Applies from the next stroke; the
+    /// mirrored edits belong to the stroke's undo step.
+    void setSymmetryAxes(u32 axes);
+    [[nodiscard]] u32 symmetryAxes() const noexcept { return m_symmetry.axes; }
+    [[nodiscard]] const sculpt::Symmetry& symmetry() const noexcept { return m_symmetry; }
+    /// `point` and its mirror images under the current symmetry, the point
+    /// itself first (cursor preview). Returns how many of `out` are filled.
+    std::size_t symmetricCenters(const glm::vec3& point, std::array<glm::vec3, 8>& out) const;
+
     static constexpr float kMinRadius = 0.01f;
     static constexpr float kMaxRadius = 2.0f;
 
@@ -361,6 +373,7 @@ private:
         geo::Ray ray;
         sculpt::BrushId brush = sculpt::BrushId::Draw;
         sculpt::BrushSettings settings;
+        sculpt::Symmetry symmetry;
         double queuedAtMs = 0.0; ///< steady clock, for InteractionStats::inputSamples
     };
 
@@ -407,7 +420,8 @@ private:
 
     // --- Client thread only ----------------------------------------------------
     sculpt::BrushLibrary m_brushes; // brush objects are immutable; settings are client-side
-    sculpt::BrushId m_activeBrush = sculpt::BrushId::Draw;
+    sculpt::BrushId m_activeBrush = sculpt::BrushId::Clay; // the brush selected at startup
+    sculpt::Symmetry m_symmetry; // axes chosen by the client, centre fixed at construction
     bool m_strokeOpen = false;
     float m_strokeRadius = 0.0f;
 

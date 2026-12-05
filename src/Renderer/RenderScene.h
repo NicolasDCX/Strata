@@ -19,6 +19,11 @@ struct BrushCursor {
     glm::vec3 center{0.0f};
     float radius = 0.0f;
     glm::vec4 color{1.0f, 0.82f, 0.35f, 0.9f}; ///< rgb + opacity
+    /// Sculpting symmetry preview: the cursor is also drawn, fainter, at its
+    /// mirror images across the planes through `symmetryCenter` of these axes
+    /// (bit 0 x, bit 1 y, bit 2 z; every combination, as sculpt::Symmetry).
+    u32 symmetryAxes = 0;
+    glm::vec3 symmetryCenter{0.0f};
 };
 
 enum class CullMode {
@@ -33,10 +38,25 @@ enum class CullMode {
     Frustum,    ///< Frustum culling only (no back-facing chunks rejected).
 };
 
+/// How the mesh surface is shaded.
+enum class ShadingMode : u32 {
+    /// World-space key light, camera fill and hemisphere ambient on terracotta.
+    Lit = 0,
+    /// MatCap: shading looks up the view-space normal only, as if the light
+    /// were fixed to the camera. A neutral light-grey clay with a broad soft
+    /// highlight and darker grazing edges (default).
+    MatCapClay = 1,
+    /// MatCap: cooler grey satin with a tighter, brighter highlight on top of
+    /// a broad sheen, for reading fine curvature.
+    MatCapSatin = 2,
+};
+
 /// How the renderer draws and how much GPU memory it may use.
 struct RenderSettings {
     /// May be changed at any time; takes effect on the next frame.
     CullMode cullMode = CullMode::On;
+    /// May be changed at any time; takes effect on the next frame.
+    ShadingMode shading = ShadingMode::MatCapClay;
     /// Measurement only: the scene is drawn this many times per frame, so that
     /// the GPU is busy enough to leave its power-saving clocks. GPU time per
     /// pass is then the frame's GPU time divided by this. 1 for normal use.
